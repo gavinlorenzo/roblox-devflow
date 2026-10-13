@@ -1,0 +1,149 @@
+--!strict
+-- Mirrors are checkouts that only follow the integrated branch (for example the
+-- original clone on main, or a dedicated dev/local worktree). They fast-forward
+-- automatically when nothing in them is pending; feature work never happens there.
+local fs = require("@lune/fs")
+local Config = require("./config")
+local Git = require("./git")
+local Machine = require("./machine")
+local Util = require("./util")
+
+local Mirrors = {}
+
+export type Mirror = { path: string, branch: string }
+export type Tail = { ok: boolean, tail: string?, reason: string? }
+
+function Mirrors.find(config: Config.Config): { Mirror }
+	local found = {}
+	for _, branch in config.repository.mirrorBranches do
+		for _, worktree in Git.worktrees(config.root) do
+			if worktree.branch == branch then
+				table.insert(found, { path = worktree.path, branch = branch })
+			end
+		end
+	end
+	return found
+end
+
+-- A mirror may carry one appended, local-only section in a single file (by default
+-- AGENTS.md). Anything else uncommitted is pending work that blocks the update.
+function Mirrors.localTail(config: Config.Config, dir: string, dirty: { string }): Tail
+	if #dirty == 0 then
+		return { ok = true }
+	end
+	local file = config.repository.localSectionFile
+	if not file or #dirty ~= 1 or dirty[1] ~= " M " .. file then
+		return { ok = false, reason = "pending work: " .. table.concat(dirty, "; ") }
+	end
+	local hunks = {}
+	for _, line in Util.lines(Git.run(dir, { "diff", "-U0", "HEAD", "--", file })) do
+		if line:sub(1, 2) == "@@" then
+			table.insert(hunks, line)
+		end
+	end
+	local lines = Util.rawLines(fs.readFile(Util.join(dir, file)))
+	local kept, start, count
+	if #hunks == 1 then
+		kept, start, count = hunks[1]:match("^@@ %-(%d+),0 %+(%d+),(%d+) @@")
+	end
+	if not kept or tonumber(start) ~= tonumber(kept) + 1 or tonumber(kept) + tonumber(count) ~= #lines then
+		return { ok = false, reason = `{file} has local edits other than an appended section` }
+	end
+	return { ok = true, tail = table.concat(lines, "", tonumber(kept) + 1, #lines) }
+end
+
+local function refreshDependencies(config: Config.Config, dir: string, changed: { string }): string?
+	local setup = config.dependencies.setup
+	if not setup then
+		return nil
+	end
+	local touched = false
+	for _, path in changed do
+		for _, manifest in config.dependencies.manifests do
+			if path:lower() == manifest:lower() then
+				touched = true
+			end
+		end
+	end
+	if not touched then
+		return nil
+	end
+	local args = table.clone(setup)
+	local program = table.remove(args, 1) :: string
+	local result = Util.exec(program, args, dir)
+	fs.writeFile(Util.join(Machine.project(config.name), "setup.log"), result.stdout .. "\n" .. result.stderr)
+	return if result.ok then "dependencies refreshed" else "DEPENDENCY REFRESH FAILED (see setup.log)"
+end
+
+function Mirrors.update(config: Config.Config, mirror: Mirror): string
+	if fs.isFile(Machine.holdFile(config.name)) then
+		return "held (devflow resume)"
+	end
+	local ref = Config.mainRef(config)
+	local fresh = Git.freshness(mirror.path, ref)
+	if fresh.branch ~= mirror.branch then
+		return `skipped: on '{fresh.branch}', expected {mirror.branch}`
+	end
+	local tail = Mirrors.localTail(config, mirror.path, fresh.dirty)
+	if not tail.ok then
+		return "skipped: " .. (tail.reason :: string)
+	end
+	if fresh.ahead > 0 then
+		return `skipped: {mirror.branch} has commits not on {ref}`
+	end
+	if fresh.behind == 0 then
+		return "current"
+	end
+	local old = Git.run(mirror.path, { "rev-parse", "HEAD" })
+	local file = if tail.tail then Util.join(mirror.path, config.repository.localSectionFile :: string) else nil
+	local original = if file then fs.readFile(file) else nil
+	if file and original then
+		local leaf = mirror.path:match("([^\\]+)$") or "mirror"
+		fs.writeFile(Util.join(Machine.project(config.name), leaf .. "-local-section.backup"), original)
+		Git.run(mirror.path, { "checkout", "HEAD", "--", config.repository.localSectionFile :: string })
+	end
+	local merged, problem = pcall(Git.run, mirror.path, { "merge", "--ff-only", "--quiet", ref })
+	if file and original then
+		if merged then
+			local text = fs.readFile(file)
+			if text:sub(-1) ~= "\n" then
+				text ..= "\r\n"
+			end
+			fs.writeFile(file, text .. (tail.tail :: string))
+		else
+			fs.writeFile(file, original)
+		end
+	end
+	if not merged then
+		return "failed: fast-forward refused, checkout unchanged (" .. tostring(problem) .. ")"
+	end
+	local new = Git.run(mirror.path, { "rev-parse", "HEAD" })
+	local changed = Util.lines(Git.run(mirror.path, { "diff", "--name-only", old, new }))
+	local result = `updated {old:sub(1, 7)} -> {new:sub(1, 7)} ({#changed} files)`
+	local dependencies = refreshDependencies(config, mirror.path, changed)
+	if dependencies then
+		result ..= "; " .. dependencies
+	end
+	for _, path in changed do
+		if path:match("%.project%.json$") then
+			result ..= "; Rojo project mappings changed: run devflow rojo restart"
+			break
+		end
+	end
+	return result
+end
+
+function Mirrors.label(mirror: Mirror): string
+	return mirror.path:match("([^\\]+)$") or mirror.path
+end
+
+function Mirrors.contains(mirrors: { Mirror }, path: string): boolean
+	for _, mirror in mirrors do
+		if Util.samePath(mirror.path, path) then
+			return true
+		end
+	end
+	return false
+end
+
+return Mirrors

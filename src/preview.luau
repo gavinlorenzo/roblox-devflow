@@ -1,0 +1,463 @@
+--!strict
+-- Throwaway local Studio previews of a task worktree. Each place opens a copy of
+-- its baseline (asset source) file, connects to its own Rojo server and gets a
+-- session id the game can use to keep preview saves separate. Nothing is published.
+local fs = require("@lune/fs")
+local process = require("@lune/process")
+local serde = require("@lune/serde")
+local Baselines = require("./baselines")
+local Config = require("./config")
+local Embedded = require("./embedded")
+local Git = require("./git")
+local Machine = require("./machine")
+local Manifest = require("./manifest")
+local Plugin = require("./plugin")
+local Rojo = require("./rojo")
+local Util = require("./util")
+
+local Preview = {}
+
+export type Window = {
+	Place: string,
+	PlaceId: number,
+	Port: number?,
+	ProjectName: string,
+	Project: string,
+	Control: string,
+	Manifest: string,
+	Expected: string,
+	FileRoots: { string },
+	OptOuts: { { string } },
+	LocalFile: string?,
+	OriginalHash: string?,
+	StudioId: string?,
+	Rojo: Util.ProcessRecord?,
+	Studio: Util.ProcessRecord?,
+}
+
+export type Session = {
+	Session: string,
+	Project: string,
+	Worktree: string,
+	Branch: string,
+	BaseSha: string,
+	SourceSha: string,
+	SourceDirty: boolean,
+	Services: { string },
+	Directory: string,
+	Windows: { Window },
+	Watcher: Util.ProcessRecord?,
+	StaleBaselines: { string },
+	Phase: string,
+}
+
+local function save(file: string, session: Session)
+	Util.writeJson(file, session)
+end
+
+function Preview.sessionsDir(config: Config.Config): string
+	local directory = Util.join(Machine.project(config.name), "sessions")
+	Util.ensureDir(directory)
+	return directory
+end
+
+function Preview.resolve(config: Config.Config, value: string): string
+	if fs.isFile(value) then
+		return Util.full(value)
+	end
+	local file = Util.join(Preview.sessionsDir(config), value, "session.json")
+	if fs.isFile(file) then
+		return file
+	end
+	error(`No preview session '{value}'; pass its session.json path or id`, 0)
+end
+
+local function selfCommand(): (string, { string })
+	local override = process.env.DEVFLOW_SELF
+	if override and override ~= "" then
+		local parts = override:split("|")
+		local program = table.remove(parts, 1) :: string
+		return program, parts
+	end
+	return Util.ps("(Get-Command devflow -ErrorAction Stop).Source"), {}
+end
+
+local function studioExecutable(): string
+	local found = Util.ps(
+		"Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Roblox/Versions') -Directory | "
+			.. "ForEach-Object { Join-Path $_.FullName 'RobloxStudioBeta.exe' } | Where-Object { Test-Path -LiteralPath $_ } | "
+			.. "Get-Item | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName"
+	)
+	assert(found ~= "", "Roblox Studio not found; pass --studio <path to RobloxStudioBeta.exe>")
+	return found
+end
+
+local function listeningPorts(): { [number]: boolean }
+	local ports = {}
+	local raw = Util.ps("(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue).LocalPort -join ','")
+	for port in raw:gmatch("%d+") do
+		ports[tonumber(port) :: number] = true
+	end
+	return ports
+end
+
+-- Waits for the spawned Rojo server and confirms it, or its child, owns the port.
+local function awaitRojo(spawned: Util.ProcessRecord, port: number): Util.ProcessRecord?
+	return Util.psJson(
+		`$deadline = (Get-Date).AddSeconds(15); $root = {spawned.Id}; `
+			.. "function IsOurs([int]$id) { for ($i = 0; $i -lt 5; $i++) { if ($id -eq $root) { return $true }; "
+			.. "$p = Get-CimInstance Win32_Process -Filter \"ProcessId = $id\"; if (!$p) { return $false }; $id = [int]$p.ParentProcessId }; return $false }; "
+			.. "while ((Get-Date) -lt $deadline -and (Get-Process -Id $root -ErrorAction SilentlyContinue)) { "
+			.. `try \{ if ((Invoke-WebRequest 'http://127.0.0.1:{port}/api/rojo' -UseBasicParsing -TimeoutSec 1).StatusCode -eq 200) \{ `
+			.. `$owner = @(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | ForEach-Object OwningProcess | Where-Object \{ IsOurs $_ \}); `
+			.. "if ($owner.Count -eq 1) { $p = Get-Process -Id $owner[0]; "
+			.. "@{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress; break } } } catch { }; "
+			.. "Start-Sleep -Milliseconds 200 }"
+	)
+end
+
+local function fillTemplate(template: string, values: { [string]: string }): string
+	return (template:gsub("__([%u_]+)__", function(key)
+		local value = values[key]
+		assert(value ~= nil, "boot template value missing: " .. key)
+		return value
+	end))
+end
+
+-- Rebuilds every window's expected-script manifest from the worktree's current files.
+function Preview.refresh(session: Session)
+	local branch = select(2, Git.try(session.Worktree, { "branch", "--show-current" }))
+	if branch ~= session.Branch then
+		for _, window in session.Windows do
+			Manifest.invalidate(window.Manifest)
+		end
+		error("Worktree branch changed; start a new preview", 0)
+	end
+	local sourceSha = Git.run(session.Worktree, { "rev-parse", "HEAD" })
+	local _, status = Git.try(session.Worktree, { "status", "--porcelain", "--untracked-files=normal" })
+	for _, window in session.Windows do
+		-- Invalidate first: a failed build must never leave a green manifest behind.
+		Manifest.invalidate(window.Manifest)
+		local result = Util.exec("rojo", { "build", window.Project, "-o", window.Expected }, session.Worktree)
+		fs.writeFile(window.Expected .. ".log", result.stdout .. result.stderr)
+		if not result.ok then
+			error(`Rojo build failed for {window.Place}; see {window.Expected}.log`, 0)
+		end
+		Manifest.write(window.Manifest, Manifest.build(window.Expected, {
+			Session = session.Session,
+			Worktree = session.Worktree,
+			Project = window.ProjectName,
+			Branch = session.Branch,
+			BaseSha = session.BaseSha,
+			SourceSha = sourceSha,
+			SourceDirty = #Util.lines(status) > 0,
+			AssetHash = window.OriginalHash,
+		}, session.Services, window.OptOuts))
+	end
+end
+
+function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: { string }, studioArg: string?, firstPort: number)
+	local worktree = Git.toplevel(worktreeArg or process.cwd)
+	assert(worktree, "Run from, or pass --worktree, a task worktree")
+	local origin = Git.origin(worktree)
+	assert(origin and table.find(config.repository.origins, origin), `Unexpected origin {origin}; devflow.json lists the accepted remotes`)
+	assert(config.preview.universe, "devflow.json needs preview.universe to start previews")
+	local ref = Config.mainRef(config)
+	-- A remote-tracking ref can be days old; always compare with the shared branch.
+	if not Git.fetch(worktree) then
+		print(`WARNING: git fetch failed; checking against the last fetched {ref}`)
+	end
+	local baseSha = Git.run(worktree, { "rev-parse", ref })
+	assert(Git.isAncestor(worktree, baseSha, "HEAD"), `Worktree does not contain {ref} ({baseSha:sub(1, 7)}); merge it into the task branch first`)
+	local branch = select(2, Git.try(worktree, { "branch", "--show-current" }))
+	assert(branch ~= "", "Previews need a named task branch")
+	if Util.samePath(worktree, config.root) == false then
+		config = Config.load(worktree)
+	end
+	for _, path in config.preview.requiredPaths do
+		assert(fs.isDir(Util.join(worktree, path)) or fs.isFile(Util.join(worktree, path)), `Missing {path}; install the worktree's dependencies first`)
+	end
+	for _, rule in config.preview.requiredContent do
+		local file = Util.join(worktree, rule.file)
+		assert(fs.isFile(file) and fs.readFile(file):find(rule.contains, 1, true), `{rule.file} lacks required preview support ({rule.contains}); update the worktree`)
+	end
+	local places = {}
+	for _, name in placeNames do
+		local place = Config.place(config, name)
+		assert(place.previewPlace, `devflow.json place {place.name} needs previewPlace`)
+		table.insert(places, place)
+	end
+	local stale = {}
+	local names = {}
+	for _, place in places do
+		table.insert(names, place.name)
+	end
+	for _, status in Baselines.sync(config, true, names) do
+		if status.status ~= "current" and status.status ~= "refreshed" then
+			print("WARNING: " .. status.message)
+			table.insert(stale, status.place)
+		end
+	end
+	for _, place in places do
+		assert(fs.isFile(Baselines.file(config, place.name)), `No baseline for {place.name}; run devflow key set, then devflow baselines --refresh`)
+	end
+	local studio = studioArg or studioExecutable()
+	local version = Rojo.version()
+	assert(version == Rojo.REQUIRED_VERSION, `Previews need Rojo {Rojo.REQUIRED_VERSION}; found {version}`)
+	if not Plugin.installed() then
+		print("WARNING: the Rojo plugin lacks the devflow bridge; run devflow plugin install, then start again")
+	end
+	local id = Util.newId()
+	local directory = Util.join(Preview.sessionsDir(config), id)
+	Util.ensureDir(directory)
+	local sessionFile = Util.join(directory, "session.json")
+	local session: Session = {
+		Session = id,
+		Project = config.name,
+		Worktree = worktree,
+		Branch = branch,
+		BaseSha = baseSha,
+		SourceSha = Git.run(worktree, { "rev-parse", "HEAD" }),
+		SourceDirty = #Git.freshness(worktree, ref).dirty > 0,
+		Services = config.preview.verifyServices,
+		Directory = directory,
+		Windows = {},
+		StaleBaselines = stale,
+		Phase = "starting",
+	}
+	save(sessionFile, session)
+	local verifierFile = Util.join(directory, "SourceVerifier.luau")
+	fs.writeFile(verifierFile, Embedded.SourceVerifier)
+	local ok, problem = pcall(function()
+		local used = listeningPorts()
+		local port = firstPort
+		for _, place in places do
+			local projectFile = Util.join(worktree, place.project)
+			local project = serde.decode("json", fs.readFile(projectFile))
+			Rojo.absolutize(project.tree, (Util.full(projectFile):match("^(.*)\\[^\\]+$")) :: string)
+			local projectName = `{config.name}-{place.name}-{id}`
+			project.name = projectName
+			project.gameId = config.preview.universe
+			project.placeId = place.previewPlace
+			project.servePort = nil
+			project.tree.ServerStorage = project.tree.ServerStorage or { ["$className"] = "ServerStorage" }
+			local control = Util.join(directory, place.name .. "-close.model.json")
+			fs.writeFile(control, serde.encode("json", { ClassName = "BoolValue", Properties = { Value = false } }))
+			local manifestFile = Util.join(directory, place.name .. "-source.model.json")
+			Manifest.invalidate(manifestFile)
+			project.tree.ServerStorage.__DevflowClose = { ["$path"] = control }
+			project.tree.ServerStorage.__DevflowSource = { ["$path"] = manifestFile }
+			project.tree.ServerStorage.__DevflowVerify = { ["$path"] = verifierFile }
+			local generated = Util.join(directory, place.name .. ".project.json")
+			fs.writeFile(generated, serde.encode("json", project, true))
+			local roots = Rojo.fileRoots(project.tree)
+			local filtered = {}
+			for _, root in roots do
+				if not root:lower():find(directory:lower(), 1, true) then
+					table.insert(filtered, root)
+				end
+			end
+			local window: Window = {
+				Place = place.name,
+				PlaceId = place.previewPlace :: number,
+				ProjectName = projectName,
+				Project = generated,
+				Control = control,
+				Manifest = manifestFile,
+				Expected = Util.join(directory, place.name .. "-expected.rbxl"),
+				FileRoots = filtered,
+				OptOuts = Rojo.optOuts(project.tree, config.preview.verifyServices),
+			}
+			table.insert(session.Windows, window)
+			-- Another program can take a free port between the check and Rojo's bind;
+			-- verify ownership and retry on a different port.
+			for attempt = 1, 4 do
+				while used[port] do
+					port += 1
+				end
+				local spawned = Util.spawnDetached("rojo", { "serve", generated, "--address", "127.0.0.1", "--port", tostring(port) },
+					worktree, Util.join(directory, `{place.name}-rojo-{attempt}.log`), Util.join(directory, `{place.name}-rojo-{attempt}.err`))
+				window.Rojo = spawned
+				local owner = awaitRojo(spawned, port)
+				used[port] = true
+				if owner then
+					window.Rojo = owner
+					window.Port = port
+					break
+				end
+				Util.killOwned(spawned)
+			end
+			assert(window.Port, `{place.name} Rojo failed to start; see logs in {directory}`)
+			save(sessionFile, session)
+			local localFile = Util.join(directory, projectName .. ".rbxl")
+			fs.copy(Baselines.file(config, place.name), localFile)
+			window.LocalFile = localFile
+			window.OriginalHash = Util.sha256File(localFile)
+			save(sessionFile, session)
+		end
+		Preview.refresh(session)
+		for _, window in session.Windows do
+			local boot = Util.join(directory, window.Place .. "-boot.luau")
+			fs.writeFile(boot, fillTemplate(Embedded.boot, {
+				UNIVERSE = tostring(config.preview.universe),
+				PLACE = tostring(window.PlaceId),
+				SESSION = id,
+				SOURCE_SHA = session.SourceSha,
+				SOURCE_DIRTY = tostring(session.SourceDirty),
+				WORKTREE = worktree,
+				BRANCH = branch,
+				BASE_SHA = baseSha,
+				PROJECT = window.ProjectName,
+				PORT = tostring(window.Port),
+				GAME_ATTRIBUTE = config.preview.gameSessionAttribute or "",
+			}))
+			window.Studio = Util.spawnDetached(studio, {
+				"--task", "RunScript", "--localPlaceFile", window.LocalFile :: string, "--runScriptFile", boot,
+				"--outputFile", Util.join(directory, window.Place .. "-studio.log"), "--quitAfterExecution",
+			}, directory, Util.join(directory, window.Place .. "-studio.out"), Util.join(directory, window.Place .. "-studio.err"), true)
+			save(sessionFile, session)
+			Util.wait(2)
+			assert(Util.ownedAlive(window.Studio), `{window.Place} Studio exited during launch; see logs in {directory}`)
+		end
+		session.Phase = "awaiting-connector-sync-review"
+		local program, prefix = selfCommand()
+		local args = table.clone(prefix)
+		for _, value in { "preview", "watch", "--session", sessionFile } do
+			table.insert(args, value)
+		end
+		session.Watcher = Util.spawnDetached(program, args, worktree, Util.join(directory, "watch.log"), Util.join(directory, "watch.err"))
+		save(sessionFile, session)
+	end)
+	if not ok then
+		-- No Play was started. Roll back only processes this launch created.
+		for _, window in session.Windows do
+			pcall(Util.killOwned, window.Studio)
+			pcall(Util.killOwned, window.Rojo)
+		end
+		pcall(Util.killOwned, session.Watcher)
+		session.Phase = "launch-failed"
+		save(sessionFile, session)
+		error(problem, 0)
+	end
+	print(`Session file: {sessionFile}`)
+	for _, window in session.Windows do
+		print(`{window.Place}: {window.ProjectName}.rbxl -> 127.0.0.1:{window.Port}`)
+	end
+	print("Next: match the window name via the Studio connector, review and approve its initial patch")
+	print("(Workspace DevflowPatch -> set DevflowApprove to its Token), then run `devflow preview preflight`'s")
+	print("script in that Edit model before every Play. Edit changes autosync; Play is a frozen snapshot.")
+end
+
+-- Long-running: rebuilds manifests whenever mapped files change, until Rojo stops.
+function Preview.watch(sessionFile: string)
+	local session: Session = Util.readJson(sessionFile)
+	local function fingerprint(): string
+		local parts = {}
+		local function visit(path: string)
+			if fs.isFile(path) then
+				table.insert(parts, path .. "|" .. tostring(fs.metadata(path).modifiedAt.unixTimestampMillis))
+			elseif fs.isDir(path) then
+				local entries = fs.readDir(path)
+				table.sort(entries)
+				table.insert(parts, path .. "/")
+				for _, entry in entries do
+					if entry ~= ".git" then
+						visit(path .. "\\" .. entry)
+					end
+				end
+			end
+		end
+		for _, window in session.Windows do
+			visit(window.Project)
+			for _, root in window.FileRoots do
+				visit(root)
+			end
+		end
+		return serde.hash("sha256", table.concat(parts, "\n"))
+	end
+	local last = fingerprint()
+	local ticks = 0
+	while true do
+		Util.wait(1)
+		ticks += 1
+		if ticks % 10 == 0 and not Util.ownedAlive(session.Windows[1].Rojo) then
+			break
+		end
+		local current = fingerprint()
+		if current ~= last then
+			last = current
+			local ok, problem = pcall(Preview.refresh, session)
+			if not ok then
+				print("WARNING: " .. tostring(problem))
+			end
+		end
+	end
+end
+
+function Preview.status(config: Config.Config, sessionFile: string, studioIds: { [string]: string }, snapshots: { [string]: string })
+	local session: Session = Util.readJson(sessionFile)
+	local changed = false
+	for _, window in session.Windows do
+		if studioIds[window.Place] then
+			window.StudioId = studioIds[window.Place]
+			changed = true
+		end
+	end
+	if changed then
+		save(sessionFile, session)
+	end
+	print(`Session {session.Session} ({session.Phase}) {session.Branch} @ {session.SourceSha:sub(1, 8)} in {session.Worktree}`)
+	local watcher = Util.ownedAlive(session.Watcher)
+	for _, window in session.Windows do
+		local manifest = Manifest.read(window.Manifest)
+		local restart = if snapshots[window.Place] then tostring(not manifest.Ready or snapshots[window.Place] ~= manifest.Digest) else "-"
+		local unchanged = if window.LocalFile then tostring(Util.sha256File(window.LocalFile) == window.OriginalHash) else "-"
+		print(`{window.Place}: port {window.Port} studio {tostring(Util.ownedAlive(window.Studio))} rojo {tostring(Util.ownedAlive(window.Rojo))} `
+			.. `watcher {tostring(watcher)} build-ready {tostring(manifest.Ready == true)} digest {tostring(manifest.Digest or "-"):sub(1, 12)} `
+			.. `restart-required {restart} file-unsaved {unchanged} studio-id {window.StudioId or "-"}`)
+	end
+	Git.fetch(session.Worktree)
+	local behind = Git.freshness(session.Worktree, Config.mainRef(config)).behind
+	if behind > 0 then
+		print(`WARNING: worktree is {behind} commits behind {Config.mainRef(config)}. Merge it into the task branch; Edit autosyncs, then rerun preflight before Play.`)
+	end
+	if #session.StaleBaselines > 0 then
+		print(`WARNING: session started from baselines older than their asset source: {table.concat(session.StaleBaselines, ", ")}`)
+	end
+end
+
+function Preview.stop(sessionFile: string)
+	local session: Session = Util.readJson(sessionFile)
+	for _, window in session.Windows do
+		fs.writeFile(window.Control, serde.encode("json", { ClassName = "BoolValue", Properties = { Value = true } }))
+	end
+	Util.killOwned(session.Watcher)
+	local deadline = os.clock() + 30
+	local alive = true
+	while alive and os.clock() < deadline do
+		alive = false
+		for _, window in session.Windows do
+			if Util.ownedAlive(window.Studio) then
+				alive = true
+			end
+		end
+		if alive then
+			Util.wait(0.5)
+		end
+	end
+	if alive then
+		error("A preview did not receive its close signal. Reconnect its Rojo port and retry, or stop Play "
+			.. "via its verified Studio id and close it without saving. Other sessions were not touched.", 0)
+	end
+	for _, window in session.Windows do
+		Util.killOwned(window.Rojo)
+		if window.LocalFile and Util.sha256File(window.LocalFile) ~= window.OriginalHash then
+			error(`Preview file was saved: {window.LocalFile}. The baseline itself was not changed.`, 0)
+		end
+	end
+	session.Phase = "stopped"
+	save(sessionFile, session)
+	print("Session stopped without saving. Logs kept in " .. session.Directory)
+end
+
+return Preview

@@ -1,0 +1,139 @@
+--!strict
+-- Loads devflow.json from the nearest enclosing checkout and fills defaults.
+local fs = require("@lune/fs")
+local process = require("@lune/process")
+local Util = require("./util")
+
+export type Place = {
+	name: string,
+	project: string, -- Rojo project file, relative to the checkout root
+	servePort: number?, -- port the mirror serves this place on
+	assetSource: number?, -- place whose published art/settings previews start from
+	previewPlace: number?, -- place identity a preview pretends to be
+}
+
+export type Config = {
+	name: string,
+	root: string, -- checkout containing devflow.json
+	repository: {
+		origins: { string },
+		mainBranch: string,
+		mirrorBranches: { string },
+		serveBranch: string, -- mirror whose checkout the servePort Rojo servers serve
+		localSectionFile: string?,
+	},
+	places: { Place },
+	preview: {
+		universe: number?,
+		gameSessionAttribute: string?,
+		requiredPaths: { string },
+		requiredContent: { { file: string, contains: string } },
+		verifyServices: { string },
+	},
+	dependencies: { manifests: { string }, setup: { string }? },
+}
+
+local Config = {}
+
+Config.FILE = "devflow.json"
+
+local DEFAULT_SERVICES = {
+	"ReplicatedFirst",
+	"ReplicatedStorage",
+	"ServerScriptService",
+	"ServerStorage",
+	"StarterGui",
+	"StarterPlayer",
+}
+
+local function fail(message: string): never
+	error(`{Config.FILE}: {message}`, 0)
+end
+
+function Config.find(start: string?): string?
+	local directory = Util.full(start or process.cwd)
+	while true do
+		if fs.isFile(Util.join(directory, Config.FILE)) then
+			return directory
+		end
+		local parent = directory:match("^(.*)\\[^\\]+$")
+		if not parent then
+			return nil
+		end
+		directory = parent
+	end
+end
+
+function Config.load(start: string?): Config
+	local root = Config.find(start)
+	if not root then
+		error(`No {Config.FILE} found in {start or process.cwd} or its parents; run devflow from a project checkout`, 0)
+	end
+	local raw = Util.readJson(Util.join(root, Config.FILE))
+	if type(raw.name) ~= "string" or not raw.name:match("^[%w%-_]+$") then
+		fail("name must be letters, digits, '-' or '_'")
+	end
+	local repository = raw.repository or {}
+	if type(repository.origins) ~= "table" or #repository.origins == 0 then
+		fail("repository.origins must list the remote URLs this project accepts")
+	end
+	local places = {}
+	for index, place in raw.places or {} do
+		if type(place.name) ~= "string" or type(place.project) ~= "string" then
+			fail(`places[{index}] needs a name and a Rojo project path`)
+		end
+		if not fs.isFile(Util.join(root, place.project)) then
+			fail(`places[{index}].project {place.project} does not exist`)
+		end
+		table.insert(places, place)
+	end
+	if #places == 0 then
+		fail("places must list at least one place")
+	end
+	local mirrorBranches = repository.mirrorBranches or { repository.mainBranch or "main" }
+	if repository.serveBranch and not table.find(mirrorBranches, repository.serveBranch) then
+		fail("repository.serveBranch must be one of mirrorBranches")
+	end
+	local preview = raw.preview or {}
+	local dependencies = raw.dependencies or {}
+	return {
+		name = raw.name,
+		root = root,
+		repository = {
+			origins = repository.origins,
+			mainBranch = repository.mainBranch or "main",
+			mirrorBranches = mirrorBranches,
+			serveBranch = repository.serveBranch or mirrorBranches[#mirrorBranches],
+			localSectionFile = if repository.localSectionFile == false then nil else repository.localSectionFile or "AGENTS.md",
+		},
+		places = places,
+		preview = {
+			universe = preview.universe,
+			gameSessionAttribute = preview.gameSessionAttribute,
+			requiredPaths = preview.requiredPaths or {},
+			requiredContent = preview.requiredContent or {},
+			verifyServices = preview.verifyServices or DEFAULT_SERVICES,
+		},
+		dependencies = { manifests = dependencies.manifests or {}, setup = dependencies.setup },
+	}
+end
+
+function Config.place(config: Config, name: string): Place
+	for _, place in config.places do
+		if place.name:lower() == name:lower() then
+			return place
+		end
+	end
+	local names = {}
+	for _, place in config.places do
+		table.insert(names, place.name)
+	end
+	error(`Unknown place '{name}'; this project has {table.concat(names, ", ")}`, 0)
+end
+
+-- Remote-tracking ref for the integrated branch.
+function Config.mainRef(config: Config): string
+	return "origin/" .. config.repository.mainBranch
+end
+
+return Config
