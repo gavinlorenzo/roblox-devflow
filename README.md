@@ -133,6 +133,7 @@ and namespace DataStores by it, so concurrent previews never share saves.
 
 ```
 rokit install
+for t in tests/*.luau; do lune run $t; done
 lune run scripts/build.luau --zip    # dist/devflow.exe and the release zip
 ```
 
