@@ -22,22 +22,35 @@ holds everything project-specific; the tool itself is shared.
 
 ## Install
 
-1. [Rokit](https://github.com/rojo-rbx/rokit) 1.x. The repository is private, so
-   authenticate once with a GitHub token that can read it:
-   `rokit authenticate github --token <token>`
-2. `rokit add --global gavinlorenzo/roblox-devflow` (trust it when asked). `devflow`
-   is now on PATH everywhere. Update with `rokit update --global`.
-3. The project's own tools (Rojo 7.7.0, Wally, ...) come from its `aftman.toml` or
-   `rokit.toml`. Run `rokit trust <tool>` for each once, so unattended dependency
-   refreshes can install them.
-4. In a checkout of the project:
-   - `devflow plugin install`: backs up and patches the Rojo Studio plugin with the
-     preview bridge (ordinary Rojo use is unchanged). Restart Studio windows afterwards.
-   - `devflow key set`: stores your Open Cloud key (below), DPAPI-encrypted for your
-     Windows user under `%LOCALAPPDATA%\devflow`. Never paste it into chat or a file.
-   - `devflow baselines --refresh`
-   - `devflow rojo restart` and `devflow install` if this machine keeps mirrors.
-5. Install the Roblox Studio MCP connector if agents will drive previews.
+Setup is split so an agent can do almost all of it. Only the first two steps need
+the user, because they involve the user's own accounts.
+
+**User (once per machine):**
+
+1. GitHub access to this private repository, and a token with read access for Rokit
+   (a fine-grained token limited to this repository, Contents: read). Run it yourself:
+   `rokit authenticate github --token <token>`. Do not give the token to an agent.
+2. An Open Cloud key (below). The agent starts `devflow key set`, which opens a
+   prompt window on your screen; paste the key there, never into chat.
+
+**Agent (from a checkout of the project):**
+
+1. Install [Rokit](https://github.com/rojo-rbx/rokit) 1.x if missing, then
+   `rokit trust gavinlorenzo/roblox-devflow` and
+   `rokit add --global gavinlorenzo/roblox-devflow`. If that reports no release or a
+   GitHub error, user step 1 is missing. Update later with `rokit update --global`.
+2. `devflow setup`. It is idempotent: it trusts and installs the project's pinned
+   tools, installs dependencies, adds the Rojo preview bridge (backing up the plugin),
+   restarts mirror Rojo servers, installs the scheduled update and refreshes baselines
+   when a key exists. It ends with "Needs attention (agent)" items to fix and
+   "Needs the user" items to relay. Add `--mirror <directory>` to create the
+   serve-branch mirror on a machine that should run the long-running Rojo servers.
+3. Relay the user steps, start `devflow key set` when the user is ready, then rerun
+   `devflow setup` until only the Studio connector note remains, and `devflow check`.
+
+The Roblox Studio MCP connector (for agent-driven previews) is installed in Studio
+and the agent client by the user; Studio windows opened before a plugin update need
+a restart.
 
 ### Open Cloud key
 
@@ -50,6 +63,7 @@ Creator Hub -> Open Cloud -> **API Keys** (labelled "API Extensions" in some lay
 - The key acts as you: you need edit access to every asset-source place. For
   group-owned places, ask the group owner for a role with place edit access.
 
+The key is stored DPAPI-encrypted for the Windows user under `%LOCALAPPDATA%\devflow`.
 `DEVFLOW_OPENCLOUD_KEY` overrides the stored key (for CI or one-off use).
 
 Asset delivery (`legacy-asset`) is currently the only API-key route to a place file;
@@ -127,6 +141,8 @@ and namespace DataStores by it, so concurrent previews never share saves.
 ## Suggested AGENTS.md section
 
 ```markdown
+- If `devflow` is not installed, or `check` points to setup, follow the devflow README
+  Install section: do the agent steps, run `devflow setup`, and relay its user steps.
 - Start every session with `devflow check` in the checkout you will use. STALE means its
   code, instructions and state are older than origin/main: work from a task worktree of
   fetched origin/main instead. Report its other warnings.

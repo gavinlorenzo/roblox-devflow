@@ -41,20 +41,25 @@ function Machine.getKey(): string?
 	return if key ~= "" then key else nil
 end
 
--- Prompts in the user's own terminal; the key never passes through arguments or logs.
+-- Opens its own prompt window, so an agent can start it while the key goes from the
+-- user straight to DPAPI storage, never through arguments, output or logs.
 function Machine.setKey()
 	local file = Machine.keyFile()
-	local result = process.exec("powershell.exe", {
-		"-NoProfile",
-		"-ExecutionPolicy",
-		"Bypass",
-		"-Command",
-		"$s = Read-Host 'Open Cloud API key (user-owned, legacy-asset: manage)' -AsSecureString; "
-			.. "if ($s.Length -eq 0) { throw 'No key entered' }; "
-			.. `ConvertFrom-SecureString $s | Set-Content -LiteralPath {Util.psQuote(file)}`,
-	}, { stdio = "inherit" })
-	if not result.ok then
-		error("Key was not saved", 0)
+	local prompt = "$host.UI.RawUI.WindowTitle = 'devflow: Open Cloud key'; "
+		.. "Write-Host 'Paste your Open Cloud API key (user-owned; legacy-asset: manage). Input is hidden.'; "
+		.. "$s = Read-Host 'Key' -AsSecureString; "
+		.. "if ($s.Length -eq 0) { exit 1 }; "
+		.. `ConvertFrom-SecureString $s | Set-Content -LiteralPath {Util.psQuote(file)}; exit 0`
+	local encoded = Util.ps(
+		"[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(" .. Util.psQuote(prompt) .. "))"
+	)
+	print("A 'devflow: Open Cloud key' window is open; paste the key there and press Enter.")
+	local code = Util.ps(
+		"$p = Start-Process powershell.exe -Wait -PassThru -ArgumentList '-NoProfile -ExecutionPolicy Bypass -EncodedCommand "
+			.. encoded .. "'; $p.ExitCode"
+	)
+	if code ~= "0" or not fs.isFile(file) then
+		error("Key was not saved (window closed or nothing entered)", 0)
 	end
 	print(`Saved, encrypted for this Windows user only: {file}`)
 end

@@ -14,15 +14,17 @@ local Plugin = require("./plugin")
 local Preview = require("./preview")
 local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
+local Setup = require("./setup")
 local Util = require("./util")
 
-local VERSION = "0.1.1"
+local VERSION = "0.1.2"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
 
 Run from any checkout of a project that has devflow.json.
 
+  devflow setup [--mirror DIR]     Do every machine setup step an agent can; list the user's
   devflow check                    Freshness report; exit 2 if this checkout is STALE
   devflow update [--restart-rojo]  Fast-forward clean mirrors, refresh baselines
   devflow install [--minutes 5]    Schedule `update` for this Windows user
@@ -127,12 +129,12 @@ local function check(config: Config.Config): number
 		print(if status.status == "stale" or status.status == "unknown" then "WARNING: " .. status.message else status.message)
 	end
 	if not Machine.getKey() then
-		print("WARNING: no Open Cloud key on this machine; baselines cannot refresh (devflow key set)")
+		print("WARNING: no Open Cloud key on this machine; baselines cannot refresh (devflow setup lists the steps)")
 	end
 	local task = Scheduler.state(config)
-	print(`Scheduled update: {task or "NOT INSTALLED (devflow install)"}`)
+	print(`Scheduled update: {task or "NOT INSTALLED (devflow setup)"}`)
 	if not Plugin.installed() then
-		print("Rojo preview bridge: not installed (devflow plugin install)")
+		print("Rojo preview bridge: not installed (devflow setup)")
 	end
 	return if stale then 2 else 0
 end
@@ -194,7 +196,9 @@ local function main(argv: { string }): number
 		return 0
 	end
 	local config = Config.load()
-	if command == "check" then
+	if command == "setup" then
+		return Setup.run(config, flag(args, "mirror"))
+	elseif command == "check" then
 		return check(config)
 	elseif command == "update" then
 		update(config, flag(args, "restart-rojo") ~= nil)

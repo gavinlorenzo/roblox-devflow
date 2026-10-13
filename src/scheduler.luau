@@ -19,7 +19,8 @@ end
 
 function Scheduler.install(config: Config.Config, mirror: string, minutes: number)
 	-- The tool manager's shim, not a versioned binary, so updates to the pin apply.
-	local devflow = Util.ps("(Get-Command devflow -ErrorAction Stop).Source")
+	local devflow = Util.ps("$c = Get-Command devflow -ErrorAction SilentlyContinue; if ($c) { $c.Source }")
+	assert(devflow ~= "", "devflow is not on PATH; install it with rokit add --global gavinlorenzo/roblox-devflow, then rerun")
 	-- conhost --headless keeps the periodic run from flashing a console window.
 	local arguments = Util.psQuote(`--headless "{devflow}" update`)
 	Util.ps(
