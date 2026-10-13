@@ -38,6 +38,23 @@ local function stamp(millis: number): string
 	return DateTime.fromUnixTimestamp(millis / 1000):formatUniversalTime("%Y-%m-%d %H:%M:%SZ")
 end
 
+-- Asset delivery (legacy-asset:manage) is the only API-key route to place files.
+-- If Roblox retires it, `devflow baselines import` keeps baselines and their
+-- freshness tracking working from a place saved in Studio.
+local FALLBACK = "if this persists, save the place to a file in Studio and run devflow baselines import <Place> <file>"
+
+local function install(file: string, body: string)
+	if body:sub(1, 8) ~= "<roblox!" and body:sub(1, 8) ~= "<roblox " then
+		error("content is not a Roblox place file", 0)
+	end
+	-- Replace in one move so a preview never copies a half-written file.
+	fs.writeFile(file .. ".download", body)
+	if fs.isFile(file) then
+		fs.copy(file, (file:gsub("%.rbxl$", ".previous.rbxl")), true)
+	end
+	fs.move(file .. ".download", file, true)
+end
+
 local function download(placeId: number, file: string, key: string)
 	local response = net.request({
 		url = `https://apis.roblox.com/asset-delivery-api/v1/assetId/{placeId}`,
@@ -47,27 +64,18 @@ local function download(placeId: number, file: string, key: string)
 	if not response.ok then
 		local hint = if response.statusCode == 401 then " (check the key: devflow key set)"
 			elseif response.statusCode == 403 then " (the key's owner needs edit access to this place, and the key needs legacy-asset:manage)"
-			else ""
+			else "; " .. FALLBACK
 		error(`asset delivery returned {response.statusCode}{hint}: {Util.trim(response.body:sub(1, 300))}`, 0)
 	end
 	local location = serde.decode("json", response.body).location
 	if type(location) ~= "string" then
-		error("asset delivery returned no download location", 0)
+		error("asset delivery returned no download location; " .. FALLBACK, 0)
 	end
 	local content = net.request({ url = location, method = "GET" })
 	if not content.ok then
-		error(`place download returned {content.statusCode}`, 0)
+		error(`place download returned {content.statusCode}; {FALLBACK}`, 0)
 	end
-	local body = content.body
-	if body:sub(1, 8) ~= "<roblox!" and body:sub(1, 8) ~= "<roblox " then
-		error("downloaded content is not a place file", 0)
-	end
-	-- Replace in one move so a preview never copies a half-written file.
-	fs.writeFile(file .. ".download", body)
-	if fs.isFile(file) then
-		fs.copy(file, (file:gsub("%.rbxl$", ".previous.rbxl")), true)
-	end
-	fs.move(file .. ".download", file, true)
+	install(file, content.body)
 end
 
 -- Reports each place's baseline and, with refresh, downloads any that are behind.
@@ -127,6 +135,33 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 		Util.writeJson(manifestFile, manifest)
 	end
 	return results
+end
+
+-- Installs a place file saved from Studio as a baseline. It is recorded as matching
+-- the asset source's current publish, so save it from the latest published version.
+function Baselines.import(config: Config.Config, placeName: string, path: string): string
+	local place = Config.place(config, placeName)
+	assert(fs.isFile(path), "no such file: " .. path)
+	assert(path:lower():match("%.rbxl$"), "import a binary .rbxl place file (File > Save to File As in Studio)")
+	local directory = Baselines.directory(config)
+	local file = Util.join(directory, place.name .. ".rbxl")
+	install(file, fs.readFile(path))
+	local ok, latest = false, nil
+	if place.assetSource then
+		ok, latest = pcall(published, place.assetSource)
+	end
+	local manifestFile = Util.join(directory, "baselines.json")
+	local manifest = if fs.isFile(manifestFile) then Util.readJson(manifestFile) else {}
+	manifest[place.name] = {
+		SourcePlaceId = place.assetSource,
+		SourceUpdatedMillis = if ok then latest else DateTime.now().unixTimestampMillis,
+		Sha256 = Util.sha256File(file),
+		DownloadedUtc = DateTime.now():toIsoDate(),
+		Method = "import",
+	}
+	Util.writeJson(manifestFile, manifest)
+	local version = if ok then ` as of the publish at {stamp(latest :: number)}` else " (publish time unavailable; recorded as now)"
+	return `Imported {path} as the {place.name} baseline{version}. A later publish marks it stale again.`
 end
 
 return Baselines

@@ -16,7 +16,7 @@ local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
 local Util = require("./util")
 
-local VERSION = "0.1.0"
+local VERSION = "0.1.1"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
@@ -29,6 +29,7 @@ Run from any checkout of a project that has devflow.json.
   devflow uninstall                Remove the scheduled update
   devflow hold | resume            Pause / resume mirror updates
   devflow baselines [--refresh]    Report (or download) preview baseline places
+  devflow baselines import <Place> <file.rbxl>   Use a place saved from Studio instead
   devflow key set                  Store this user's Open Cloud key (DPAPI)
   devflow plugin install           Add the preview bridge to the Rojo plugin
   devflow rojo restart             Point the mirror's Rojo servers at the mirror
@@ -212,6 +213,10 @@ local function main(argv: { string }): number
 			fs.removeFile(Machine.holdFile(config.name))
 		end
 		print("Mirror updates resumed")
+	elseif command == "baselines" and sub == "import" then
+		local place, file = args.positional[3], args.positional[4]
+		assert(place and file, "usage: devflow baselines import <Place> <file.rbxl>")
+		print(Baselines.import(config, place, Util.full(file)))
 	elseif command == "baselines" then
 		local failed = false
 		for _, status in Baselines.sync(config, flag(args, "refresh") ~= nil) do

@@ -52,6 +52,13 @@ Creator Hub -> Open Cloud -> **API Keys** (labelled "API Extensions" in some lay
 
 `DEVFLOW_OPENCLOUD_KEY` overrides the stored key (for CI or one-off use).
 
+Asset delivery (`legacy-asset`) is currently the only API-key route to a place file;
+the `asset` scopes return metadata only. If downloads stop working (key problems
+aside), the fallback needs no API: open the asset-source place in Studio, use
+**File > Save to File As** (`.rbxl`), then run
+`devflow baselines import <Place> <file.rbxl>`. The copy is recorded against the
+current publish, so `check` reports it stale again after the next publish.
+
 ## devflow.json
 
 ```json
