@@ -145,16 +145,25 @@ and namespace DataStores by it, so concurrent previews never share saves.
 ## Suggested AGENTS.md section
 
 ```markdown
-- If `devflow` is not installed, or `check` points to setup, follow the devflow README
-  Install section: do the agent steps, run `devflow setup`, and relay its user steps.
-- Start every session with `devflow check` in the checkout you will use. STALE means its
-  code, instructions and state are older than origin/main: work from a task worktree of
-  fetched origin/main instead. Report its other warnings.
+- Never work from a checkout behind origin/main. devflow is the per-machine default, not
+  a requirement. Where it is installed, run `devflow check`; STALE means the checkout's
+  code, instructions and state are older than origin/main, so work from a task worktree
+  of fetched origin/main instead, and report its other warnings.
+- Where devflow is missing, ask the developer once whether they want it. If yes, follow
+  the devflow README Install section: do the agent steps, run `devflow setup`, relay its
+  user steps. A developer who opts out records that in their own machine-local agent
+  instructions; then use `git fetch origin` and `git rev-list --count HEAD..origin/main`
+  (non-zero = STALE) and their own sync/preview method.
 - Mirrors (devflow.json mirrorBranches) update themselves; never edit in them.
 - Preview with `devflow preview start`; follow the connector review / preflight / stop
   steps in the roblox-devflow README. A missing Open Cloud key or connector is an
-  owner step: name it, continue on stale baselines, and say so.
+  owner step: name it, continue on stale baselines, and say so. Without devflow, still
+  test the task worktree's current code, keep preview saves away from production data,
+  and never save or publish the preview copy.
 ```
+
+Opting out leaves nothing behind: `devflow uninstall`, `rojo plugin install` (stock
+plugin), then delete `%LOCALAPPDATA%\devflow` and its Rokit/PATH entry.
 
 ## Building
 
