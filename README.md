@@ -118,6 +118,10 @@ current publish, so `check` reports it stale again after the next publish.
 | `preview.verifyServices` | Services whose scripts the verifier compares (defaults to the six code services). |
 | `dependencies` | Setup command rerun in a mirror when one of `manifests` changes. |
 
+The scheduled task runs `devflow update --config <machine copy>`; the copy (refreshed
+by `devflow install`/`setup`) is used only while a mirror's commit predates its
+`devflow.json`, so a project can adopt devflow before the change reaches main.
+
 ## Previews (agent workflow)
 
 ```

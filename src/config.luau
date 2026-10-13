@@ -64,12 +64,22 @@ function Config.find(start: string?): string?
 	end
 end
 
-function Config.load(start: string?): Config
+-- `fallback` is a machine copy of the config, used only when the checkout has none
+-- (a mirror still on a commit from before the project adopted devflow).
+function Config.load(start: string?, fallback: string?): Config
 	local root = Config.find(start)
-	if not root then
+	local file = root and Util.join(root, Config.FILE)
+	if not root and fallback and fs.isFile(fallback) then
+		local result = process.exec("git", { "rev-parse", "--show-toplevel" }, { cwd = start or process.cwd })
+		if result.ok then
+			root = Util.full(Util.trim(result.stdout))
+			file = fallback
+		end
+	end
+	if not root or not file then
 		error(`No {Config.FILE} found in {start or process.cwd} or its parents; run devflow from a project checkout`, 0)
 	end
-	local raw = Util.readJson(Util.join(root, Config.FILE))
+	local raw = Util.readJson(file)
 	if type(raw.name) ~= "string" or not raw.name:match("^[%w%-_]+$") then
 		fail("name must be letters, digits, '-' or '_'")
 	end

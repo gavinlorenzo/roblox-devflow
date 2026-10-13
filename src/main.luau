@@ -17,7 +17,7 @@ local Scheduler = require("./scheduler")
 local Setup = require("./setup")
 local Util = require("./util")
 
-local VERSION = "0.1.2"
+local VERSION = "0.1.3"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
@@ -195,7 +195,7 @@ local function main(argv: { string }): number
 		Preview.watch(flag(args, "session") :: string)
 		return 0
 	end
-	local config = Config.load()
+	local config = Config.load(nil, flag(args, "config"))
 	if command == "setup" then
 		return Setup.run(config, flag(args, "mirror"))
 	elseif command == "check" then
