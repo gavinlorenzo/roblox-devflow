@@ -17,7 +17,7 @@ local Scheduler = require("./scheduler")
 local Setup = require("./setup")
 local Util = require("./util")
 
-local VERSION = "0.1.3"
+local VERSION = "0.1.4"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
