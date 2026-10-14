@@ -229,13 +229,16 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 	local verifierFile = Util.join(directory, "SourceVerifier.luau")
 	fs.writeFile(verifierFile, Embedded.SourceVerifier)
 	local ok, problem = pcall(function()
+		-- Studio titles windows by file name: lead with the worktree so previews are tellable apart.
+		local leaf = worktree:match("([^\\/]+)[\\/]*$") or config.name
+		local label = leaf:gsub("[^%w%-_.]", "-"):sub(1, 40)
 		local used = listeningPorts()
 		local port = firstPort
 		for _, place in places do
 			local projectFile = Util.join(worktree, place.project)
 			local project = serde.decode("json", fs.readFile(projectFile))
 			Rojo.absolutize(project.tree, (Util.full(projectFile):match("^(.*)\\[^\\]+$")) :: string)
-			local projectName = `{config.name}-{place.name}-{id}`
+			local projectName = `{label}-{place.name}-{id:sub(1, 8)}`
 			project.name = projectName
 			project.gameId = config.preview.universe
 			project.placeId = place.previewPlace
