@@ -12,6 +12,9 @@ holds everything project-specific; the tool itself is shared.
   fast-forwards them every few minutes when nothing in them is pending, keeps one
   appended local-only section of `AGENTS.md`, and reruns dependency setup when its
   manifests change. Connected Studio windows receive the new code through Rojo.
+  If the original clone is left on a detached HEAD (someone checked out a commit
+  there), the update switches it back to main when it is clean and nothing on it
+  or on local main is missing from origin/main; otherwise `check` says why.
 - **Preview baselines**: local `.rbxl` copies of each place's asset source (normally
   production), downloaded with Open Cloud when the published version changes.
   Art, maps and settings come from these; code always comes from the worktree.

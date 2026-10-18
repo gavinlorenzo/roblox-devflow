@@ -10,19 +10,64 @@ local Util = require("./util")
 
 local Mirrors = {}
 
-export type Mirror = { path: string, branch: string }
+-- `detached`: the original clone found on a detached HEAD instead of the main
+-- branch (someone checked out a commit there); updates switch it back.
+export type Mirror = { path: string, branch: string, detached: boolean? }
 export type Tail = { ok: boolean, tail: string?, reason: string? }
 
 function Mirrors.find(config: Config.Config): { Mirror }
 	local found = {}
+	local worktrees = Git.worktrees(config.root)
 	for _, branch in config.repository.mirrorBranches do
-		for _, worktree in Git.worktrees(config.root) do
+		local onBranch = false
+		for _, worktree in worktrees do
 			if worktree.branch == branch then
+				onBranch = true
 				table.insert(found, { path = worktree.path, branch = branch })
 			end
 		end
+		-- The original clone (git's main worktree) is the main branch's mirror. If
+		-- it was left on a detached HEAD and nothing else has the branch checked
+		-- out, it is still that mirror: report it and let updates reattach it,
+		-- rather than dropping it from every report and update without a word.
+		local primary = worktrees[1]
+		if not onBranch and branch == config.repository.mainBranch and primary and primary.branch == nil then
+			table.insert(found, { path = primary.path, branch = branch, detached = true })
+		end
 	end
 	return found
+end
+
+-- Why a detached mirror can't be switched back to its branch, or nil if it can:
+-- it must be clean, and both its commit and the local branch must already be
+-- part of the main ref, so the switch and fast-forward lose nothing.
+function Mirrors.reattachProblem(config: Config.Config, mirror: Mirror, dirty: { string }): string?
+	local ref = Config.mainRef(config)
+	if #dirty > 0 then
+		return "detached HEAD with pending work: " .. table.concat(dirty, "; ")
+	end
+	if not Git.isAncestor(mirror.path, "HEAD", ref) then
+		return `detached HEAD has commits not on {ref}`
+	end
+	local exists = Git.try(mirror.path, { "rev-parse", "--verify", "--quiet", "refs/heads/" .. mirror.branch })
+	if exists and not Git.isAncestor(mirror.path, "refs/heads/" .. mirror.branch, ref) then
+		return `local {mirror.branch} has commits not on {ref}`
+	end
+	return nil
+end
+
+local function reattach(config: Config.Config, mirror: Mirror, dirty: { string }): string?
+	local problem = Mirrors.reattachProblem(config, mirror, dirty)
+	if problem then
+		return problem
+	end
+	local exists = Git.try(mirror.path, { "rev-parse", "--verify", "--quiet", "refs/heads/" .. mirror.branch })
+	if exists then
+		Git.run(mirror.path, { "switch", "--quiet", mirror.branch })
+	else
+		Git.run(mirror.path, { "switch", "--quiet", "-c", mirror.branch })
+	end
+	return nil
 end
 
 -- A mirror may carry one appended, local-only section in a single file (by default
@@ -81,6 +126,15 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 	end
 	local ref = Config.mainRef(config)
 	local fresh = Git.freshness(mirror.path, ref)
+	local prefix = ""
+	if mirror.detached and fresh.branch == "" then
+		local problem = reattach(config, mirror, fresh.dirty)
+		if problem then
+			return "skipped: " .. problem
+		end
+		prefix = `reattached to {mirror.branch}; `
+		fresh = Git.freshness(mirror.path, ref)
+	end
 	if fresh.branch ~= mirror.branch then
 		return `skipped: on '{fresh.branch}', expected {mirror.branch}`
 	end
@@ -89,10 +143,10 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 		return "skipped: " .. (tail.reason :: string)
 	end
 	if fresh.ahead > 0 then
-		return `skipped: {mirror.branch} has commits not on {ref}`
+		return prefix .. `skipped: {mirror.branch} has commits not on {ref}`
 	end
 	if fresh.behind == 0 then
-		return "current"
+		return prefix .. "current"
 	end
 	local old = Git.run(mirror.path, { "rev-parse", "HEAD" })
 	local file = if tail.tail then Util.join(mirror.path, config.repository.localSectionFile :: string) else nil
@@ -115,11 +169,11 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 		end
 	end
 	if not merged then
-		return "failed: fast-forward refused, checkout unchanged (" .. tostring(problem) .. ")"
+		return prefix .. "failed: fast-forward refused, checkout unchanged (" .. tostring(problem) .. ")"
 	end
 	local new = Git.run(mirror.path, { "rev-parse", "HEAD" })
 	local changed = Util.lines(Git.run(mirror.path, { "diff", "--name-only", old, new }))
-	local result = `updated {old:sub(1, 7)} -> {new:sub(1, 7)} ({#changed} files)`
+	local result = prefix .. `updated {old:sub(1, 7)} -> {new:sub(1, 7)} ({#changed} files)`
 	local dependencies = refreshDependencies(config, mirror.path, changed)
 	if dependencies then
 		result ..= "; " .. dependencies

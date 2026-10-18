@@ -17,7 +17,7 @@ local Scheduler = require("./scheduler")
 local Setup = require("./setup")
 local Util = require("./util")
 
-local VERSION = "0.1.4"
+local VERSION = "0.1.5"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
@@ -118,6 +118,10 @@ local function check(config: Config.Config): number
 		local m = Git.freshness(mirror.path, ref)
 		local tail = Mirrors.localTail(config, mirror.path, m.dirty)
 		local note = if tail.ok then "" else " - blocked: " .. (tail.reason :: string)
+		if mirror.detached and m.branch == "" then
+			local problem = Mirrors.reattachProblem(config, mirror, m.dirty)
+			note = if problem then " - blocked: " .. problem else " - detached HEAD; the next update switches it back"
+		end
 		print(`Mirror {Mirrors.label(mirror)} ({mirror.branch}): {m.behind} behind / {m.ahead} ahead{note}`)
 	end
 	local serving = serveMirror(config, mirrors)
