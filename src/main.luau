@@ -17,7 +17,7 @@ local Scheduler = require("./scheduler")
 local Setup = require("./setup")
 local Util = require("./util")
 
-local VERSION = "0.1.5"
+local VERSION = "0.1.6"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
@@ -198,6 +198,14 @@ local function main(argv: { string }): number
 	elseif command == "preview" and sub == "watch" then
 		Preview.watch(flag(args, "session") :: string)
 		return 0
+	elseif command == "preview" and sub == "stop" then
+		local sessionFile = flag(args, "session")
+		assert(sessionFile, "usage: devflow preview stop --session <id or session.json>")
+		-- Cleanup must remain possible after its worktree/config has been removed.
+		if fs.isFile(sessionFile) then
+			Preview.stop(Util.full(sessionFile))
+			return 0
+		end
 	end
 	local config = Config.load(nil, flag(args, "config"))
 	if command == "setup" then

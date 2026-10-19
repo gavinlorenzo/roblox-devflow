@@ -32,6 +32,7 @@ export type Window = {
 	OriginalHash: string?,
 	StudioId: string?,
 	Rojo: Util.ProcessRecord?,
+	RojoLauncher: Util.ProcessRecord?,
 	Studio: Util.ProcessRecord?,
 }
 
@@ -53,6 +54,13 @@ export type Session = {
 
 local function save(file: string, session: Session)
 	Util.writeJson(file, session)
+end
+
+local function stopRojo(window: Window)
+	-- Retain the launcher as well as the listening process: Rokit and cmd wrappers
+	-- otherwise survive a leaf-only kill. Old session records still work.
+	Util.killOwned(window.RojoLauncher)
+	Util.killOwned(window.Rojo)
 end
 
 function Preview.sessionsDir(config: Config.Config): string
@@ -281,6 +289,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 				local spawned = Util.spawnDetached("rojo", { "serve", generated, "--address", "127.0.0.1", "--port", tostring(port) },
 					worktree, Util.join(directory, `{place.name}-rojo-{attempt}.log`), Util.join(directory, `{place.name}-rojo-{attempt}.err`))
 				window.Rojo = spawned
+				window.RojoLauncher = spawned
 				local owner = awaitRojo(spawned, port)
 				used[port] = true
 				if owner then
@@ -335,7 +344,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		-- No Play was started. Roll back only processes this launch created.
 		for _, window in session.Windows do
 			pcall(Util.killOwned, window.Studio)
-			pcall(Util.killOwned, window.Rojo)
+			pcall(stopRojo, window)
 		end
 		pcall(Util.killOwned, session.Watcher)
 		session.Phase = "launch-failed"
@@ -351,12 +360,20 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 	print("script in that Edit model before every Play. Edit changes autosync; Play is a frozen snapshot.")
 end
 
--- Long-running: rebuilds manifests whenever mapped files change, until Rojo stops.
+-- Poll at a bounded cadence; closed Studios retire their own server trees after
+-- a ten-second grace period. Other windows in a multi-place preview keep syncing.
 function Preview.watch(sessionFile: string)
 	local session: Session = Util.readJson(sessionFile)
-	local function fingerprint(): string
+	local closed, missing = {}, {}
+	local function fingerprint(windows: { Window }): string
 		local parts = {}
+		local visited = {}
 		local function visit(path: string)
+			local key = path:gsub("/", "\\"):lower()
+			if visited[key] then
+				return
+			end
+			visited[key] = true
 			if fs.isFile(path) then
 				table.insert(parts, path .. "|" .. tostring(fs.metadata(path).modifiedAt.unixTimestampMillis))
 			elseif fs.isDir(path) then
@@ -370,7 +387,7 @@ function Preview.watch(sessionFile: string)
 				end
 			end
 		end
-		for _, window in session.Windows do
+		for _, window in windows do
 			visit(window.Project)
 			for _, root in window.FileRoots do
 				visit(root)
@@ -378,22 +395,65 @@ function Preview.watch(sessionFile: string)
 		end
 		return serde.hash("sha256", table.concat(parts, "\n"))
 	end
-	local last = fingerprint()
-	local ticks = 0
+	local last: string? = nil
 	while true do
-		Util.wait(1)
-		ticks += 1
-		if ticks % 10 == 0 and not Util.ownedAlive(session.Windows[1].Rojo) then
-			break
+		local records = {}
+		for _, window in session.Windows do
+			if not closed[window] then
+				if window.Studio then table.insert(records, window.Studio) end
+				if window.Rojo then table.insert(records, window.Rojo) end
+			end
 		end
-		local current = fingerprint()
-		if current ~= last then
-			last = current
-			local ok, problem = pcall(Preview.refresh, session)
+		local alive = Util.ownedAliveMany(records)
+		local active, remaining = {}, 0
+		for _, window in session.Windows do
+			if not closed[window] then
+				local studioAlive = window.Studio and alive[window.Studio] == true
+				local rojoAlive = window.Rojo and alive[window.Rojo] == true
+				missing[window] = if studioAlive then 0 else (missing[window] or 0) + 1
+				if not rojoAlive or missing[window] >= 3 then
+					stopRojo(window)
+					Manifest.invalidate(window.Manifest)
+					closed[window] = true
+				else
+					remaining += 1
+					if studioAlive then table.insert(active, window) end
+				end
+			end
+		end
+		if remaining == 0 then
+			-- Status may have attached connector IDs since launch; preserve them.
+			local latest: Session = Util.readJson(sessionFile)
+			local studios = {}
+			for _, window in latest.Windows do
+				if window.Studio then table.insert(studios, window.Studio) end
+			end
+			local stillAlive = Util.ownedAliveMany(studios)
+			latest.Phase = "stopped"
+			for _, running in stillAlive do
+				if running then latest.Phase = "watcher-stopped" end
+			end
+			save(sessionFile, latest)
+			return
+		end
+		if #active > 0 then
+			local ok, problem = pcall(function()
+				local current = fingerprint(active)
+				if last == nil then
+					last = current
+				elseif current ~= last then
+					local liveSession = table.clone(session)
+					liveSession.Windows = active
+					Preview.refresh(liveSession)
+					last = current -- failed builds are retried, never accepted as current
+				end
+			end)
 			if not ok then
+				for _, window in active do Manifest.invalidate(window.Manifest) end
 				print("WARNING: " .. tostring(problem))
 			end
 		end
+		Util.wait(5)
 	end
 end
 
@@ -453,7 +513,7 @@ function Preview.stop(sessionFile: string)
 			.. "via its verified Studio id and close it without saving. Other sessions were not touched.", 0)
 	end
 	for _, window in session.Windows do
-		Util.killOwned(window.Rojo)
+		stopRojo(window)
 		if window.LocalFile and Util.sha256File(window.LocalFile) ~= window.OriginalHash then
 			error(`Preview file was saved: {window.LocalFile}. The baseline itself was not changed.`, 0)
 		end

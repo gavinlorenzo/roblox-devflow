@@ -142,6 +142,15 @@ devflow preview start --places Lobby,Rally      # from the task worktree
 4. `devflow preview stop --session <id>` closes the windows without saving and stops
    their Rojo servers and watcher.
 
+Closing a preview Studio also retires that window's Rojo server and launcher after
+a ten-second grace period. Other windows in the session keep syncing; once none
+remain, the watcher exits and records the session as stopped. Source changes are
+checked every five seconds, with shared paths scanned once per session. Explicit
+`preview stop` is still the preferred way to finish a preview. Session logs and
+local place copies are retained for inspection. Passing the full `session.json`
+path to `preview stop --session` also works outside a checkout or after its
+worktree has been removed. Reused process IDs are never terminated.
+
 The game side contract: in Studio, read `workspace:GetAttribute(gameSessionAttribute)`
 and namespace DataStores by it, so concurrent previews never share saves.
 

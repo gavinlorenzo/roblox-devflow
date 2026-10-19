@@ -180,11 +180,38 @@ end
 function Util.processRecord(id: number): ProcessRecord?
 	return Util.psJson(
 		"$p = Get-Process -Id " .. tostring(id) .. " -ErrorAction SilentlyContinue; "
-			.. "if ($p) { @{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }"
+			.. "if ($p -and !$p.HasExited) { @{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }"
 	)
 end
 
--- True when the recorded process still runs. A reused PID is an error, never "ours".
+-- Check a group in one PowerShell invocation. A reused PID belongs to someone else.
+function Util.ownedAliveMany(records: { ProcessRecord }): { [ProcessRecord]: boolean }
+	local ids, seen = {}, {}
+	for _, record in records do
+		if not seen[record.Id] then
+			seen[record.Id] = true
+			table.insert(ids, tostring(record.Id))
+		end
+	end
+	local alive = {}
+	if #ids == 0 then
+		return alive
+	end
+	local current = Util.psJson(
+		"ConvertTo-Json -Compress -InputObject @(Get-Process -Id " .. table.concat(ids, ",") .. " -ErrorAction SilentlyContinue | Where-Object { !$_.HasExited } | ForEach-Object { "
+			.. "@{ Id = $_.Id; StartedUtc = $_.StartTime.ToUniversalTime().ToString('o') } })"
+	)
+	local started = {}
+	for _, record in current or {} do
+		started[record.Id] = record.StartedUtc
+	end
+	for _, record in records do
+		alive[record] = started[record.Id] == record.StartedUtc
+	end
+	return alive
+end
+
+-- An exited process and a reused PID are both no longer ours; never kill either.
 function Util.ownedAlive(record: ProcessRecord?): boolean
 	if not record then
 		return false
@@ -193,16 +220,14 @@ function Util.ownedAlive(record: ProcessRecord?): boolean
 	if not current then
 		return false
 	end
-	if current.StartedUtc ~= record.StartedUtc then
-		error(`PID {record.Id} was reused by another process; refusing to touch it`, 0)
-	end
-	return true
+	return current.StartedUtc == record.StartedUtc
 end
 
 function Util.killOwned(record: ProcessRecord?)
 	if Util.ownedAlive(record) then
 		-- Tree kill: hidden processes run under a cmd wrapper and tool shims.
-		Util.exec("taskkill.exe", { "/T", "/F", "/PID", tostring((record :: ProcessRecord).Id) })
+		local result = Util.exec("taskkill.exe", { "/T", "/F", "/PID", tostring((record :: ProcessRecord).Id) })
+		assert(result.ok or not Util.ownedAlive(record), `Could not stop owned PID {(record :: ProcessRecord).Id}: {result.stderr}`)
 	end
 end
 
