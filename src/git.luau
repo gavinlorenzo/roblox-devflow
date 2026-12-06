@@ -7,19 +7,11 @@ export type Freshness = { branch: string, ahead: number, behind: number, dirty: 
 export type Worktree = { path: string, branch: string? }
 
 function Git.run(dir: string, args: { string }): string
-	local full = { "-C", dir }
-	for _, argument in args do
-		table.insert(full, argument)
-	end
-	return Util.run("git", full)
+	return Util.run("git", { "-C", dir, table.unpack(args) })
 end
 
 function Git.try(dir: string, args: { string }): (boolean, string)
-	local full = { "-C", dir }
-	for _, argument in args do
-		table.insert(full, argument)
-	end
-	local result = Util.exec("git", full)
+	local result = Util.exec("git", { "-C", dir, table.unpack(args) })
 	return result.ok, (result.stdout:gsub("[\r\n]+$", ""))
 end
 

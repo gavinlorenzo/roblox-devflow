@@ -4,25 +4,38 @@
 local fs = require("@lune/fs")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
+local Util = require("./util")
 
 local Manifest = {}
 
 export type Entry = { Path: { string }, Class: string, Hash: string }
+export type Metadata = {
+	Session: string,
+	Worktree: string,
+	Project: string,
+	Branch: string,
+	BaseSha: string,
+	SourceSha: string,
+	SourceDirty: boolean,
+	AssetHash: string?,
+}
+-- The fields devflow reads back; the Studio verifier reads the rest.
+export type Readback = { Ready: boolean, Digest: string? }
 
 -- Every folder directly below a service that holds built scripts is source-owned:
 -- a script there that the build lacks is a stale leftover from the saved place.
 -- `optOuts` (Rojo.optOuts) exempts folders the project marks as Studio-managed.
-function Manifest.build(buildFile: string, metadata: { [string]: any }, services: { string }, optOuts: { { string } }): { [string]: any }
+function Manifest.build(buildFile: string, metadata: Metadata, services: { string }, optOuts: { { string } }): { [string]: any }
 	local model = roblox.deserializePlace(fs.readFile(buildFile))
 	local entries: { Entry } = {}
 	local roots: { [string]: { string } } = {}
 	for _, item in model:GetDescendants() do
 		if item:IsA("LuaSourceContainer") then
 			local path = {}
-			local node = item
-			while node and node ~= model do
+			local node: roblox.Instance? = item
+			while node and node.Parent do
 				table.insert(path, 1, node.Name)
-				node = node.Parent :: any
+				node = node.Parent
 			end
 			if table.find(services, path[1]) then
 				local source = ((item :: any).Source :: string):gsub("\r\n", "\n")
@@ -52,7 +65,7 @@ function Manifest.build(buildFile: string, metadata: { [string]: any }, services
 	table.sort(present, function(a, b)
 		return table.concat(a, ".") < table.concat(b, ".")
 	end)
-	local manifest = table.clone(metadata)
+	local manifest: { [string]: any } = table.clone(metadata)
 	manifest.Entries = entries
 	manifest.Roots = present
 	manifest.Digest = serde.hash("sha256", serde.encode("json", entries))
@@ -62,16 +75,14 @@ end
 
 -- The StringValue model Rojo maps into ServerStorage.__DevflowSource.
 function Manifest.write(file: string, manifest: { [string]: any })
-	local model = serde.encode("json", { ClassName = "StringValue", Properties = { Value = serde.encode("json", manifest) } })
-	fs.writeFile(file .. ".next", model)
-	fs.move(file .. ".next", file, true)
+	Util.writeAtomic(file, serde.encode("json", { ClassName = "StringValue", Properties = { Value = serde.encode("json", manifest) } }))
 end
 
 function Manifest.invalidate(file: string)
 	Manifest.write(file, { Ready = false })
 end
 
-function Manifest.read(file: string): { [string]: any }
+function Manifest.read(file: string): Readback
 	local model = serde.decode("json", fs.readFile(file))
 	return serde.decode("json", model.Properties.Value)
 end

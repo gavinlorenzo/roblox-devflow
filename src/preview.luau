@@ -52,10 +52,6 @@ export type Session = {
 	Phase: string,
 }
 
-local function save(file: string, session: Session)
-	Util.writeJson(file, session)
-end
-
 local function stopRojo(window: Window)
 	-- Retain the launcher as well as the listening process: Rokit and cmd wrappers
 	-- otherwise survive a leaf-only kill. Old session records still work.
@@ -174,7 +170,7 @@ local function awaitRojo(spawned: Util.ProcessRecord, port: number): Util.Proces
 			.. `try \{ if ((Invoke-WebRequest 'http://127.0.0.1:{port}/api/rojo' -UseBasicParsing -TimeoutSec 1).StatusCode -eq 200) \{ `
 			.. `$owner = @(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | ForEach-Object OwningProcess | Where-Object \{ IsOurs $_ \}); `
 			.. "if ($owner.Count -eq 1) { $p = Get-Process -Id $owner[0]; "
-			.. "@{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress; break } } } catch { }; "
+			.. Util.PS_RECORD .. " | ConvertTo-Json -Compress; break } } } catch { }; "
 			.. "Start-Sleep -Milliseconds 200 }"
 	)
 end
@@ -238,7 +234,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		config = Config.load(worktree)
 	end
 	for _, path in config.preview.requiredPaths do
-		assert(fs.isDir(Util.join(worktree, path)) or fs.isFile(Util.join(worktree, path)), `Missing {path}; install the worktree's dependencies first`)
+		assert(Util.exists(Util.join(worktree, path)), `Missing {path}; install the worktree's dependencies first`)
 	end
 	for _, rule in config.preview.requiredContent do
 		local file = Util.join(worktree, rule.file)
@@ -288,7 +284,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		StaleBaselines = stale,
 		Phase = "starting",
 	}
-	save(sessionFile, session)
+	Util.writeJson(sessionFile, session)
 	local verifierFile = Util.join(directory, "SourceVerifier.luau")
 	fs.writeFile(verifierFile, Embedded.SourceVerifier)
 	local ok, problem = pcall(function()
@@ -355,12 +351,12 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 				Util.killOwned(spawned)
 			end
 			assert(window.Port, `{place.name} Rojo failed to start; see logs in {directory}`)
-			save(sessionFile, session)
+			Util.writeJson(sessionFile, session)
 			local localFile = Util.join(directory, projectName .. ".rbxl")
 			fs.copy(Baselines.file(config, place.name), localFile)
 			window.LocalFile = localFile
 			window.OriginalHash = Util.sha256File(localFile)
-			save(sessionFile, session)
+			Util.writeJson(sessionFile, session)
 		end
 		Preview.refresh(session)
 		for _, window in session.Windows do
@@ -382,7 +378,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 				"--task", "RunScript", "--localPlaceFile", window.LocalFile :: string, "--runScriptFile", boot,
 				"--outputFile", Util.join(directory, window.Place .. "-studio.log"), "--quitAfterExecution",
 			}, directory, Util.join(directory, window.Place .. "-studio.out"), Util.join(directory, window.Place .. "-studio.err"), true)
-			save(sessionFile, session)
+			Util.writeJson(sessionFile, session)
 			Util.wait(2)
 			assert(Util.ownedAlive(window.Studio), `{window.Place} Studio exited during launch; see logs in {directory}`)
 		end
@@ -393,7 +389,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			table.insert(args, value)
 		end
 		session.Watcher = Util.spawnDetached(program, args, worktree, Util.join(directory, "watch.log"), Util.join(directory, "watch.err"))
-		save(sessionFile, session)
+		Util.writeJson(sessionFile, session)
 	end)
 	if not ok then
 		-- No Play was started. Roll back only processes this launch created.
@@ -403,7 +399,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		end
 		pcall(Util.killOwned, session.Watcher)
 		session.Phase = "launch-failed"
-		save(sessionFile, session)
+		Util.writeJson(sessionFile, session)
 		error(problem, 0)
 	end
 	print(`Session file: {sessionFile}`)
@@ -488,7 +484,7 @@ function Preview.watch(sessionFile: string)
 			for _, running in stillAlive do
 				if running then latest.Phase = "watcher-stopped" end
 			end
-			save(sessionFile, latest)
+			Util.writeJson(sessionFile, latest)
 			return
 		end
 		if #active > 0 then
@@ -522,7 +518,7 @@ function Preview.status(config: Config.Config, sessionFile: string, studioIds: {
 		end
 	end
 	if changed then
-		save(sessionFile, session)
+		Util.writeJson(sessionFile, session)
 	end
 	print(`Session {session.Session} ({session.Phase}) {session.Branch} @ {session.SourceSha:sub(1, 8)} in {session.Worktree}`)
 	local watcher = Util.ownedAlive(session.Watcher)
@@ -574,7 +570,7 @@ function Preview.stop(sessionFile: string)
 		end
 	end
 	session.Phase = "stopped"
-	save(sessionFile, session)
+	Util.writeJson(sessionFile, session)
 	print("Session stopped without saving. Logs kept in " .. session.Directory)
 end
 

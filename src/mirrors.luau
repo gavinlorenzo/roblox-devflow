@@ -13,7 +13,8 @@ local Mirrors = {}
 -- `detached`: the original clone found on a detached HEAD instead of the main
 -- branch (someone checked out a commit there); updates switch it back.
 export type Mirror = { path: string, branch: string, detached: boolean? }
-export type Tail = { ok: boolean, tail: string?, reason: string? }
+-- `tail`: the appended local section to restore after a fast-forward, if any.
+export type Tail = { ok: true, tail: string? } | { ok: false, reason: string }
 
 function Mirrors.find(config: Config.Config): { Mirror }
 	local found = {}
@@ -89,12 +90,13 @@ function Mirrors.localTail(config: Config.Config, dir: string, dirty: { string }
 	local lines = Util.rawLines(fs.readFile(Util.join(dir, file)))
 	local kept, start, count
 	if #hunks == 1 then
-		kept, start, count = hunks[1]:match("^@@ %-(%d+),0 %+(%d+),(%d+) @@")
+		local a, b, c = hunks[1]:match("^@@ %-(%d+),0 %+(%d+),(%d+) @@")
+		kept, start, count = tonumber(a), tonumber(b), tonumber(c)
 	end
-	if not kept or tonumber(start) ~= tonumber(kept) + 1 or tonumber(kept) + tonumber(count) ~= #lines then
+	if not (kept and start and count) or start ~= kept + 1 or kept + count ~= #lines then
 		return { ok = false, reason = `{file} has local edits other than an appended section` }
 	end
-	return { ok = true, tail = table.concat(lines, "", tonumber(kept) + 1, #lines) }
+	return { ok = true, tail = table.concat(lines, "", kept + 1, #lines) }
 end
 
 local function refreshDependencies(config: Config.Config, dir: string, changed: { string }): string?
@@ -113,9 +115,7 @@ local function refreshDependencies(config: Config.Config, dir: string, changed: 
 	if not touched then
 		return nil
 	end
-	local args = table.clone(setup)
-	local program = table.remove(args, 1) :: string
-	local result = Util.exec(program, args, dir)
+	local result = Util.execArgv(setup, dir)
 	fs.writeFile(Util.join(Machine.project(config.name), "setup.log"), result.stdout .. "\n" .. result.stderr)
 	return if result.ok then "dependencies refreshed" else "DEPENDENCY REFRESH FAILED (see setup.log)"
 end
@@ -139,8 +139,8 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 		return `skipped: on '{fresh.branch}', expected {mirror.branch}`
 	end
 	local tail = Mirrors.localTail(config, mirror.path, fresh.dirty)
-	if not tail.ok then
-		return "skipped: " .. (tail.reason :: string)
+	if tail.ok == false then
+		return "skipped: " .. tail.reason
 	end
 	if fresh.ahead > 0 then
 		return prefix .. `skipped: {mirror.branch} has commits not on {ref}`
@@ -149,7 +149,8 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 		return prefix .. "current"
 	end
 	local old = Git.run(mirror.path, { "rev-parse", "HEAD" })
-	local file = if tail.tail then Util.join(mirror.path, config.repository.localSectionFile :: string) else nil
+	local section = tail.tail
+	local file = if section then Util.join(mirror.path, config.repository.localSectionFile :: string) else nil
 	local original = if file then fs.readFile(file) else nil
 	if file and original then
 		local leaf = mirror.path:match("([^\\]+)$") or "mirror"
@@ -157,13 +158,13 @@ function Mirrors.update(config: Config.Config, mirror: Mirror): string
 		Git.run(mirror.path, { "checkout", "HEAD", "--", config.repository.localSectionFile :: string })
 	end
 	local merged, problem = pcall(Git.run, mirror.path, { "merge", "--ff-only", "--quiet", ref })
-	if file and original then
+	if file and original and section then
 		if merged then
 			local text = fs.readFile(file)
 			if text:sub(-1) ~= "\n" then
 				text ..= "\r\n"
 			end
-			fs.writeFile(file, text .. (tail.tail :: string))
+			fs.writeFile(file, text .. section)
 		else
 			fs.writeFile(file, original)
 		end
@@ -191,13 +192,14 @@ function Mirrors.label(mirror: Mirror): string
 	return mirror.path:match("([^\\]+)$") or mirror.path
 end
 
-function Mirrors.contains(mirrors: { Mirror }, path: string): boolean
+-- The mirror whose checkout the servePort Rojo servers serve.
+function Mirrors.serving(config: Config.Config, mirrors: { Mirror }): Mirror?
 	for _, mirror in mirrors do
-		if Util.samePath(mirror.path, path) then
-			return true
+		if mirror.branch == config.repository.serveBranch then
+			return mirror
 		end
 	end
-	return false
+	return nil
 end
 
 return Mirrors

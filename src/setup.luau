@@ -27,7 +27,7 @@ local function pinnedTools(config: Config.Config): { string }
 	for _, relative in candidates do
 		local file = Util.join(config.root, relative)
 		if fs.isFile(file) then
-			local ok, parsed = pcall(serde.decode, "toml", fs.readFile(file))
+			local ok, parsed = pcall(serde.decode, "toml" :: "toml", fs.readFile(file))
 			if ok and type(parsed.tools) == "table" then
 				for _, spec in parsed.tools do
 					local name = tostring(spec):match("^([^@]+)@")
@@ -75,7 +75,7 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 	step("Dependencies", function()
 		local missing = false
 		for _, path in config.preview.requiredPaths do
-			if not (fs.isDir(Util.join(config.root, path)) or fs.isFile(Util.join(config.root, path))) then
+			if not Util.exists(Util.join(config.root, path)) then
 				missing = true
 			end
 		end
@@ -84,9 +84,7 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 		end
 		local setup = config.dependencies.setup
 		assert(setup, "required paths are missing and devflow.json has no dependencies.setup")
-		local args = table.clone(setup)
-		local program = table.remove(args, 1) :: string
-		local result = Util.exec(program, args, config.root)
+		local result = Util.execArgv(setup, config.root)
 		assert(result.ok, "dependency setup failed: " .. Util.trim(result.stderr):sub(-400))
 		return "installed"
 	end)
@@ -98,12 +96,7 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 	end)
 
 	local mirrors = Mirrors.find(config)
-	local serving: Mirrors.Mirror? = nil
-	for _, mirror in mirrors do
-		if mirror.branch == config.repository.serveBranch then
-			serving = mirror
-		end
-	end
+	local serving = Mirrors.serving(config, mirrors)
 	local servesRojo = false
 	for _, place in config.places do
 		servesRojo = servesRojo or place.servePort ~= nil
@@ -119,11 +112,8 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 					then { "worktree", "add", target, config.repository.serveBranch }
 					else { "worktree", "add", "-b", config.repository.serveBranch, target, Config.mainRef(config) }
 				Git.run(config.root, args)
-				local setup = config.dependencies.setup
-				if setup then
-					local setupArgs = table.clone(setup)
-					local program = table.remove(setupArgs, 1) :: string
-					Util.exec(program, setupArgs, target)
+				if config.dependencies.setup then
+					Util.execArgv(config.dependencies.setup, target)
 				end
 				serving = { path = target, branch = config.repository.serveBranch }
 				return "created " .. target

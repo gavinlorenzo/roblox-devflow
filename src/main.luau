@@ -76,21 +76,13 @@ end
 
 local function pairsFlag(args: Args, name: string): { [string]: string }
 	local result = {}
-	for _, value in args.flags[name] or {} do
+	local values: { string } = args.flags[name] or {}
+	for _, value in values do
 		local key, item = value:match("^([^=]+)=(.+)$")
 		assert(key, `--{name} expects Place=value`)
 		result[key :: string] = item :: string
 	end
 	return result
-end
-
-local function serveMirror(config: Config.Config, mirrors: { Mirrors.Mirror }): Mirrors.Mirror?
-	for _, mirror in mirrors do
-		if mirror.branch == config.repository.serveBranch then
-			return mirror
-		end
-	end
-	return nil
 end
 
 local function check(config: Config.Config): number
@@ -117,17 +109,17 @@ local function check(config: Config.Config): number
 	for _, mirror in mirrors do
 		local m = Git.freshness(mirror.path, ref)
 		local tail = Mirrors.localTail(config, mirror.path, m.dirty)
-		local note = if tail.ok then "" else " - blocked: " .. (tail.reason :: string)
+		local note = if tail.ok == false then " - blocked: " .. tail.reason else ""
 		if mirror.detached and m.branch == "" then
 			local problem = Mirrors.reattachProblem(config, mirror, m.dirty)
 			note = if problem then " - blocked: " .. problem else " - detached HEAD; the next update switches it back"
 		end
 		print(`Mirror {Mirrors.label(mirror)} ({mirror.branch}): {m.behind} behind / {m.ahead} ahead{note}`)
 	end
-	local serving = serveMirror(config, mirrors)
+	local serving = Mirrors.serving(config, mirrors)
 	for _, status in Rojo.serverStatus(config, serving and serving.path) do
 		local warn = if status.source ~= "mirror" or not status.responding then "WARNING: " else ""
-		print(`{warn}Rojo {status.place} :{status.port} - {status.source}{if status.responding or status.pid == 0 then "" else ", not responding"}`)
+		print(`{warn}Rojo {status.place} :{status.port} - {status.source}{if status.responding or not status.pid then "" else ", not responding"}`)
 	end
 	for _, status in Baselines.sync(config, false) do
 		print(if status.status == "stale" or status.status == "unknown" then "WARNING: " .. status.message else status.message)
@@ -160,7 +152,7 @@ local function update(config: Config.Config, restartRojo: boolean)
 	for _, status in Baselines.sync(config, true) do
 		report(status.message)
 	end
-	local serving = serveMirror(config, mirrors)
+	local serving = Mirrors.serving(config, mirrors)
 	if restartRojo and serving then
 		for _, message in Rojo.restart(config, serving.path) do
 			report(message)
@@ -169,7 +161,7 @@ local function update(config: Config.Config, restartRojo: boolean)
 end
 
 local function requireMirror(config: Config.Config): Mirrors.Mirror
-	local serving = serveMirror(config, Mirrors.find(config))
+	local serving = Mirrors.serving(config, Mirrors.find(config))
 	if not serving then
 		error(`No checkout on {config.repository.serveBranch}; create the mirror worktree first`, 0)
 	end
@@ -199,13 +191,12 @@ local function main(argv: { string }): number
 		Preview.watch(flag(args, "session") :: string)
 		return 0
 	elseif command == "preview" and sub == "stop" then
-		local sessionFile = flag(args, "session")
-		assert(sessionFile, "usage: devflow preview stop --session <id or session.json>")
+		local session = flag(args, "session")
+		assert(session, "usage: devflow preview stop --session <id or session.json>")
 		-- Cleanup must remain possible after its worktree/config has been removed.
-		if fs.isFile(sessionFile) then
-			Preview.stop(Util.full(sessionFile))
-			return 0
-		end
+		local file = if fs.isFile(session) then Util.full(session) else Preview.resolve(Config.load(nil, flag(args, "config")), session)
+		Preview.stop(file)
+		return 0
 	end
 	local config = Config.load(nil, flag(args, "config"))
 	if command == "setup" then
@@ -250,8 +241,6 @@ local function main(argv: { string }): number
 		Preview.start(config, flag(args, "worktree"), places:split(","), flag(args, "studio"), tonumber(flag(args, "port")) or 34900)
 	elseif command == "preview" and sub == "status" then
 		Preview.status(config, Preview.resolve(config, flag(args, "session") :: string), pairsFlag(args, "studio-id"), pairsFlag(args, "snapshot"))
-	elseif command == "preview" and sub == "stop" then
-		Preview.stop(Preview.resolve(config, flag(args, "session") :: string))
 	else
 		print(USAGE)
 		return 64

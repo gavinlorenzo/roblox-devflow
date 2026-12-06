@@ -9,7 +9,9 @@ local Rojo = {}
 -- Version whose plugin layout the preview bridge patch is written against.
 Rojo.REQUIRED_VERSION = "7.7.0"
 
-export type ServerStatus = { place: string, port: number, pid: number, source: string, responding: boolean }
+export type Source = "not running" | "mirror" | "another checkout" | "unverified (relative path)"
+-- `pid` is nil when nothing listens on the port.
+export type ServerStatus = { place: string, port: number, pid: number?, source: Source, responding: boolean }
 
 -- Rewrites every $path to an absolute path so a generated project can live anywhere.
 function Rojo.absolutize(node: any, base: string)
@@ -92,10 +94,10 @@ function Rojo.serverStatus(config: Config.Config, mirror: string?): { ServerStat
 			.. "@{ Port = $port; Pid = $l.OwningProcess; Command = [string]$c; Responding = $r } }; "
 			.. "ConvertTo-Json -Compress -Depth 3 -InputObject @($out)"
 	)
-	local statuses = {}
+	local statuses: { ServerStatus } = {}
 	for _, entry in raw do
 		local command = (entry.Command :: string):gsub("/", "\\"):lower()
-		local source = if entry.Pid == 0
+		local source: Source = if entry.Pid == 0
 			then "not running"
 			elseif mirror and command:find(Util.full(mirror):lower(), 1, true) then "mirror"
 			elseif command:match('serve%s+"?%a:\\') then "another checkout"
@@ -103,7 +105,7 @@ function Rojo.serverStatus(config: Config.Config, mirror: string?): { ServerStat
 		table.insert(statuses, {
 			place = byPort[entry.Port],
 			port = entry.Port,
-			pid = entry.Pid,
+			pid = if entry.Pid == 0 then nil else entry.Pid,
 			source = source,
 			responding = entry.Responding,
 		})
@@ -121,7 +123,7 @@ function Rojo.restart(config: Config.Config, mirror: string): { string }
 		if status.source == "mirror" and status.responding then
 			continue
 		end
-		if status.pid ~= 0 then
+		if status.pid then
 			-- Tool-manager shims launch the listener as a child; stop both.
 			Util.ps(
 				`$p = (Get-CimInstance Win32_Process -Filter "ProcessId = {status.pid}").ParentProcessId; `

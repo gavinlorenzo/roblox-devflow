@@ -13,7 +13,8 @@ local Util = require("./util")
 
 local Baselines = {}
 
-export type Status = { place: string, status: string, message: string }
+export type State = "unmanaged" | "unknown" | "current" | "stale" | "refreshed" | "failed"
+export type Status = { place: string, status: State, message: string }
 
 function Baselines.directory(config: Config.Config): string
 	local override = process.env.DEVFLOW_BASELINES
@@ -47,19 +48,18 @@ local function install(file: string, body: string)
 	if body:sub(1, 8) ~= "<roblox!" and body:sub(1, 8) ~= "<roblox " then
 		error("content is not a Roblox place file", 0)
 	end
-	-- Replace in one move so a preview never copies a half-written file.
-	fs.writeFile(file .. ".download", body)
 	if fs.isFile(file) then
 		fs.copy(file, (file:gsub("%.rbxl$", ".previous.rbxl")), true)
 	end
-	fs.move(file .. ".download", file, true)
+	-- Replace in one move so a preview never copies a half-written file.
+	Util.writeAtomic(file, body)
 end
 
 local function download(placeId: number, file: string, key: string)
 	local response = net.request({
 		url = `https://apis.roblox.com/asset-delivery-api/v1/assetId/{placeId}`,
 		method = "GET",
-		headers = { ["x-api-key"] = key },
+		headers = { ["x-api-key"] = key } :: { [string]: string },
 	})
 	if not response.ok then
 		local hint = if response.statusCode == 401 then " (check the key: devflow key set)"
@@ -85,7 +85,7 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 	local manifest = if fs.isFile(manifestFile) then Util.readJson(manifestFile) else {}
 	local key = if refresh then Machine.getKey() else nil
 	local changed = false
-	local results = {}
+	local results: { Status } = {}
 	for _, place in config.places do
 		if only and not table.find(only, place.name) then
 			continue
@@ -117,7 +117,7 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 			table.insert(results, { place = name, status = "stale", message = `Baseline {name}: STALE, place {source} published {stamp(latest)}; {fix}` })
 			continue
 		end
-		local saved, problem = pcall(download, source, file, key :: string)
+		local saved, problem: unknown = pcall(download, source, file, key :: string)
 		if saved then
 			manifest[name] = {
 				SourcePlaceId = source,

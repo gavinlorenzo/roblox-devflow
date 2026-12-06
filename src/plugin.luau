@@ -14,8 +14,6 @@ local Util = require("./util")
 local Plugin = {}
 
 local SENTINEL = "-- devflow preview bridge v1"
--- Any earlier bridge (including project-specific predecessors) forces a clean reinstall.
-local EARLIER_BRIDGES = { "preview bridge", SENTINEL }
 
 function Plugin.path(): string
 	local override = process.env.DEVFLOW_PLUGIN_PATH
@@ -33,14 +31,10 @@ local function load(path: string): (any, any)
 	return roots, plugin
 end
 
+-- Any bridge, this one (SENTINEL) or a project-specific predecessor, forces a clean reinstall.
 local function patched(plugin: any): boolean
 	local source = (plugin.App :: any).Source :: string
-	for _, sentinel in EARLIER_BRIDGES do
-		if source:find(sentinel, 1, true) then
-			return true
-		end
-	end
-	return plugin:FindFirstChild("PreviewConnection") ~= nil
+	return source:find("preview bridge", 1, true) ~= nil or plugin:FindFirstChild("PreviewConnection") ~= nil
 end
 
 local function replace(source: string, old: string, new: string): string

@@ -7,11 +7,19 @@ local task = require("@lune/task")
 
 local Util = {}
 
-export type ExecResult = { ok: boolean, code: number, stdout: string, stderr: string }
+export type ExecResult = process.ExecResult
 export type ProcessRecord = { Id: number, StartedUtc: string }
 
+-- PowerShell expression for the ProcessRecord of the process in $p.
+Util.PS_RECORD = "@{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') }"
+
 function Util.exec(program: string, args: { string }, cwd: string?): ExecResult
-	return process.exec(program, args, { cwd = cwd }) :: any
+	return process.exec(program, args, { cwd = cwd })
+end
+
+-- Runs a configured argv (program first), such as dependencies.setup.
+function Util.execArgv(argv: { string }, cwd: string): ExecResult
+	return Util.exec(argv[1], { table.unpack(argv, 2) }, cwd)
 end
 
 -- Runs a program and returns its stdout without the trailing newline; throws on failure.
@@ -90,9 +98,17 @@ function Util.readJson(path: string): any
 end
 
 -- Writes through a temporary file so readers never see a partial document.
-function Util.writeJson(path: string, value: any)
-	fs.writeFile(path .. ".pending", serde.encode("json", value, true))
+function Util.writeAtomic(path: string, contents: string)
+	fs.writeFile(path .. ".pending", contents)
 	fs.move(path .. ".pending", path, true)
+end
+
+function Util.writeJson(path: string, value: any)
+	Util.writeAtomic(path, serde.encode("json", value, true))
+end
+
+function Util.exists(path: string): boolean
+	return fs.isFile(path) or fs.isDir(path)
 end
 
 function Util.isAbsolute(path: string): boolean
@@ -173,14 +189,7 @@ function Util.spawnDetached(file: string, args: { string }, cwd: string, stdoutL
 			.. Util.psQuote(command) .. "; CurrentDirectory = " .. Util.psQuote(cwd) .. "; ProcessStartupInformation = $startup }; "
 			.. "if ($r.ReturnValue -ne 0) { throw \"Win32_Process.Create failed: $($r.ReturnValue)\" }; "
 			.. "$p = Get-Process -Id $r.ProcessId; "
-			.. "@{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress"
-	)
-end
-
-function Util.processRecord(id: number): ProcessRecord?
-	return Util.psJson(
-		"$p = Get-Process -Id " .. tostring(id) .. " -ErrorAction SilentlyContinue; "
-			.. "if ($p -and !$p.HasExited) { @{ Id = $p.Id; StartedUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }"
+			.. Util.PS_RECORD .. " | ConvertTo-Json -Compress"
 	)
 end
 
@@ -198,8 +207,8 @@ function Util.ownedAliveMany(records: { ProcessRecord }): { [ProcessRecord]: boo
 		return alive
 	end
 	local current = Util.psJson(
-		"ConvertTo-Json -Compress -InputObject @(Get-Process -Id " .. table.concat(ids, ",") .. " -ErrorAction SilentlyContinue | Where-Object { !$_.HasExited } | ForEach-Object { "
-			.. "@{ Id = $_.Id; StartedUtc = $_.StartTime.ToUniversalTime().ToString('o') } })"
+		"ConvertTo-Json -Compress -InputObject @(Get-Process -Id " .. table.concat(ids, ",") .. " -ErrorAction SilentlyContinue | Where-Object { !$_.HasExited } | ForEach-Object { $p = $_; "
+			.. Util.PS_RECORD .. " })"
 	)
 	local started = {}
 	for _, record in current or {} do
@@ -213,21 +222,14 @@ end
 
 -- An exited process and a reused PID are both no longer ours; never kill either.
 function Util.ownedAlive(record: ProcessRecord?): boolean
-	if not record then
-		return false
-	end
-	local current = Util.processRecord(record.Id)
-	if not current then
-		return false
-	end
-	return current.StartedUtc == record.StartedUtc
+	return record ~= nil and Util.ownedAliveMany({ record })[record]
 end
 
 function Util.killOwned(record: ProcessRecord?)
-	if Util.ownedAlive(record) then
+	if record and Util.ownedAlive(record) then
 		-- Tree kill: hidden processes run under a cmd wrapper and tool shims.
-		local result = Util.exec("taskkill.exe", { "/T", "/F", "/PID", tostring((record :: ProcessRecord).Id) })
-		assert(result.ok or not Util.ownedAlive(record), `Could not stop owned PID {(record :: ProcessRecord).Id}: {result.stderr}`)
+		local result = Util.exec("taskkill.exe", { "/T", "/F", "/PID", tostring(record.Id) })
+		assert(result.ok or not Util.ownedAlive(record), `Could not stop owned PID {record.Id}: {result.stderr}`)
 	end
 end
 

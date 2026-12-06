@@ -14,15 +14,13 @@ end
 function Bridge.attach(app)
 	if not Bridge.active() then return end
 	if not RunService:IsEdit() then
-		if Bridge.active() then
-			workspace:SetAttribute("DevflowConnection", "PlaySnapshot")
-			local verified = workspace:GetAttribute('DevflowVerifiedDigest')
-			if not verified then
-				workspace:SetAttribute('DevflowSyncState', 'UNVERIFIED PLAY')
-				warn('[devflow] Unverified Play snapshot. Stop Play and run preflight in Edit.')
-			else
-				workspace:SetAttribute('DevflowPlayDigest', verified)
-			end
+		workspace:SetAttribute("DevflowConnection", "PlaySnapshot")
+		local verified = workspace:GetAttribute('DevflowVerifiedDigest')
+		if not verified then
+			workspace:SetAttribute('DevflowSyncState', 'UNVERIFIED PLAY')
+			warn('[devflow] Unverified Play snapshot. Stop Play and run preflight in Edit.')
+		else
+			workspace:SetAttribute('DevflowPlayDigest', verified)
 		end
 		return
 	end
