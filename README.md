@@ -182,6 +182,7 @@ plugin), then delete `%LOCALAPPDATA%\devflow` and its Rokit/PATH entry.
 ```
 rokit install
 for t in tests/*.luau; do lune run $t; done
+lune setup && luau-lsp analyze --platform=standard src scripts   # strict types (src/.luaurc)
 lune run scripts/build.luau --zip    # dist/devflow.exe and the release zip
 ```
 
