@@ -1,80 +1,82 @@
 # roblox-devflow
 
-Keeps a Roblox/Rojo project's local copies current and runs isolated, source-verified
-Studio previews of task worktrees. Windows only. One `devflow.json` per repository
-holds everything project-specific; the tool itself is shared.
+devflow keeps your local copies of a Roblox/Rojo project up to date. It also runs isolated Studio previews of task worktrees and checks that each preview runs the worktree's source. It runs on Windows only.
 
-- **Freshness check** (`devflow check`): is this checkout behind `origin/main`, are the
-  mirror checkouts current, which checkout each local Rojo server serves, are preview
-  baselines current, is the scheduled update installed. Exit code 2 means STALE.
-- **Mirrors**: checkouts that only follow main (for example the original clone and a
-  `dev/local` worktree that long-running Rojo servers serve). A scheduled task
-  fast-forwards them every few minutes when nothing in them is pending, keeps one
-  appended local-only section of `AGENTS.md`, and reruns dependency setup when its
-  manifests change. Connected Studio windows receive the new code through Rojo.
-  If the original clone is left on a detached HEAD (someone checked out a commit
-  there), the update switches it back to main when it is clean and nothing on it
-  or on local main is missing from origin/main; otherwise `check` says why.
-- **Preview baselines**: local `.rbxl` copies of each place's asset source (normally
-  production), downloaded with Open Cloud when the published version changes.
-  Art, maps and settings come from these; code always comes from the worktree.
-- **Previews** (`devflow preview start`): throwaway local Studio copies of the
-  baselines, each with its own Rojo server, session id and connector-reviewed initial
-  sync. A verifier compares editor source with a fresh Rojo build before every Play.
-  Nothing is published and the copies are never saved.
+You install the tool once and use it across projects. Each repository has one `devflow.json` file that holds all of its project-specific settings.
+
+devflow has four features:
+
+- **Freshness check** (`devflow check`). It reports:
+  - whether this checkout is behind `origin/main`
+  - whether the mirror checkouts are current
+  - which checkout each local Rojo server serves
+  - whether the preview baselines are current
+  - whether the scheduled update is installed
+
+  It exits with code 2 when the result is STALE.
+- **Mirrors**: checkouts that only follow main, such as the original clone or a `dev/local` worktree that long-running Rojo servers serve.
+  - A scheduled task fast-forwards each mirror every few minutes, when nothing in it is pending.
+  - The update keeps one local-only section appended to `AGENTS.md`.
+  - It reruns dependency setup when the dependency manifests change.
+  - Connected Studio windows get the new code through Rojo.
+  - If someone checked out a commit in the original clone, it is on a detached HEAD. The update switches it back to main if the clone is clean and nothing on it or on local main is missing from origin/main. Otherwise `check` tells you why it can't.
+- **Preview baselines**: local `.rbxl` copies of each place's asset source, which is normally production.
+  - devflow downloads a new copy with Open Cloud when the published version changes.
+  - Art, maps and settings come from the baselines. Code always comes from the worktree.
+- **Previews** (`devflow preview start`): throwaway local Studio copies of the baselines.
+  - Each preview gets its own Rojo server and session id, and you review its first sync through the connector.
+  - Before every Play, a verifier compares the editor's source with a fresh Rojo build.
+  - devflow never publishes anything and never saves the copies.
 
 ## Install
 
-Setup is split so an agent can do almost all of it. Only the first two steps need
-the user, because they involve the user's own accounts.
+We split the setup so that an agent can do almost all of it. Only the first two steps need you, because they use your own accounts.
 
 **User (once per machine):**
 
-1. GitHub access to this private repository, and a token with read access for Rokit
-   (a fine-grained token limited to this repository, Contents: read). Run it yourself:
-   `rokit authenticate github --token <token>`. Do not give the token to an agent.
-2. An Open Cloud key (below). The agent starts `devflow key set`, which opens a
-   prompt window on your screen; paste the key there, never into chat.
+1. Get GitHub access to this private repository. Rokit also needs a token with read access: create a fine-grained token limited to this repository, with **Contents: read**. Run this command yourself, and don't give the token to an agent:
+
+   `rokit authenticate github --token <token>`
+2. Create an Open Cloud key (see [Open Cloud key](#open-cloud-key)). The agent starts `devflow key set`, which opens a prompt window on your screen. Paste the key into that window, never into the chat.
 
 **Agent (from a checkout of the project):**
 
-1. Install [Rokit](https://github.com/rojo-rbx/rokit) 1.x if missing, then
-   `rokit trust gavinlorenzo/roblox-devflow` and
-   `rokit add --global gavinlorenzo/roblox-devflow`. If that reports no release or a
-   GitHub error, user step 1 is missing. Update later with `rokit update --global`.
-2. `devflow setup`. It is idempotent: it trusts and installs the project's pinned
-   tools, installs dependencies, adds the Rojo preview bridge (backing up the plugin),
-   restarts mirror Rojo servers, installs the scheduled update and refreshes baselines
-   when a key exists. It ends with "Needs attention (agent)" items to fix and
-   "Needs the user" items to relay. Add `--mirror <directory>` to create the
-   serve-branch mirror on a machine that should run the long-running Rojo servers.
-3. Relay the user steps, start `devflow key set` when the user is ready, then rerun
-   `devflow setup` until only the Studio connector note remains, and `devflow check`.
+1. If [Rokit](https://github.com/rojo-rbx/rokit) 1.x is missing, install it. Then run `rokit trust gavinlorenzo/roblox-devflow` and `rokit add --global gavinlorenzo/roblox-devflow`. If Rokit reports no release or a GitHub error, user step 1 isn't done yet. To update later, run `rokit update --global`.
+2. Run `devflow setup`. You can run it as many times as you like. It:
+   - trusts and installs the project's pinned tools
+   - installs dependencies
+   - adds the Rojo preview bridge and backs up the plugin
+   - restarts the mirror Rojo servers
+   - installs the scheduled update
+   - refreshes the baselines when a key exists
+   - ends with a list of "Needs attention (agent)" items, which you fix, and "Needs the user" items, which you pass on to the user
 
-The Roblox Studio MCP connector (for agent-driven previews) is installed in Studio
-and the agent client by the user; Studio windows opened before a plugin update need
-a restart.
+   On a machine that should run the long-running Rojo servers, add `--mirror <directory>` to create the serve-branch mirror.
+3. Pass the user steps on to the user. When the user is ready, start `devflow key set`. Rerun `devflow setup` until only the note about the Studio connector remains, then run `devflow check`.
+
+For agent-driven previews, the user installs the Roblox Studio MCP connector in Studio and in the agent client. Studio windows that were open before a plugin update need a restart.
 
 ### Open Cloud key
 
-Creator Hub -> Open Cloud -> **API Keys** (labelled "API Extensions" in some layouts)
--> Create API Key:
+In Creator Hub, go to Open Cloud > **API Keys** (some layouts call it **API Extensions**) > **Create API Key**, and use these settings:
 
-- Access permissions: **legacy-asset** -> **manage**. Nothing else is needed.
-- Restrict by experience: off. Restrict IP addresses: off. Expiration: none
-  (Roblox expires keys unused for 60 days; the scheduled update keeps it in use).
-- The key acts as you: you need edit access to every asset-source place. For
-  group-owned places, ask the group owner for a role with place edit access.
+- **Access permissions**: **legacy-asset** > **manage**. The key needs nothing else.
+- **Restrict by experience**: off
+- **Restrict IP addresses**: off
+- **Expiration**: none. Roblox expires keys that go unused for 60 days, and the scheduled update keeps the key in use.
+- The key acts as you, so you need edit access to every asset-source place. For a group-owned place, ask the group owner for a role with edit access to the place.
 
-The key is stored DPAPI-encrypted for the Windows user under `%LOCALAPPDATA%\devflow`.
-`DEVFLOW_OPENCLOUD_KEY` overrides the stored key (for CI or one-off use).
+devflow stores the key under `%LOCALAPPDATA%\devflow`, encrypted with DPAPI for your Windows user. For CI or one-off use, set the `DEVFLOW_OPENCLOUD_KEY` environment variable, which overrides the stored key.
 
-Asset delivery (`legacy-asset`) is currently the only API-key route to a place file;
-the `asset` scopes return metadata only. If downloads stop working (key problems
-aside), the fallback needs no API: open the asset-source place in Studio, use
-**File > Save to File As** (`.rbxl`), then run
-`devflow baselines import <Place> <file.rbxl>`. The copy is recorded against the
-current publish, so `check` reports it stale again after the next publish.
+Asset delivery (`legacy-asset`) is currently the only way to get a place file with an API key. The `asset` scopes return only metadata.
+
+If downloads stop working for a reason other than the key, you can update a baseline without the API:
+
+1. Open the asset-source place in Studio.
+2. Select **File > Save to File As** and save it as `.rbxl`.
+3. Run `devflow baselines import <Place> <file.rbxl>`.
+
+devflow records the copy against the current publish, so `check` reports it as stale again after the next publish.
 
 ## devflow.json
 
@@ -106,24 +108,22 @@ current publish, so `check` reports it stale again after the next publish.
 ```
 
 | Field | Meaning |
-| --- | --- |
-| `name` | Folder and scheduled-task name (`devflow <name>`). |
-| `repository.origins` | Accepted `origin` URLs; anything else is refused for previews. |
-| `mirrorBranches` | Branches whose checkouts are mirrors. Never edit in them. |
-| `serveBranch` | Mirror the `servePort` Rojo servers serve (default: last mirror branch). |
-| `localSectionFile` | File a mirror may carry one appended local-only section in (`false` for none). |
-| `places[].project` | Rojo project, relative to the repository root. |
-| `places[].servePort` | Port of that place's long-running mirror Rojo server. |
-| `places[].assetSource` | Place whose published version previews start from (usually production). |
-| `places[].previewPlace` | Place id previews pretend to be, inside `preview.universe`. Use a place you own, never production, so preview DataStores stay separate. |
-| `preview.gameSessionAttribute` | Workspace attribute set to the session id; the game should namespace its Studio DataStores by it. |
-| `preview.requiredPaths` / `requiredContent` | Worktree preconditions checked before a preview starts. |
-| `preview.verifyServices` | Services whose scripts the verifier compares (defaults to the six code services). |
-| `dependencies` | Setup command rerun in a mirror when one of `manifests` changes. |
+|---|---|
+| `name` | The folder name, and the scheduled task name (`devflow <name>`). |
+| `repository.origins` | The accepted `origin` URLs. devflow refuses to preview from any other origin. |
+| `mirrorBranches` | Branches whose checkouts are mirrors. Never edit in a mirror. |
+| `serveBranch` | The mirror that the `servePort` Rojo servers serve. The default is the last mirror branch. |
+| `localSectionFile` | The file in which a mirror can carry one appended local-only section. Use `false` for none. |
+| `places[].project` | The Rojo project, as a path relative to the repository root. |
+| `places[].servePort` | The port of the place's long-running mirror Rojo server. |
+| `places[].assetSource` | The place whose published version previews start from. This is usually production. |
+| `places[].previewPlace` | The place id that previews pretend to be, inside `preview.universe`. Use a place you own, never production, so that preview DataStores stay separate. |
+| `preview.gameSessionAttribute` | The Workspace attribute that devflow sets to the session id. The game should namespace its Studio DataStores by it. |
+| `preview.requiredPaths` / `requiredContent` | Worktree preconditions that devflow checks before a preview starts. |
+| `preview.verifyServices` | The services whose scripts the verifier compares. The default is the six code services. |
+| `dependencies` | The setup command that devflow reruns in a mirror when one of the `manifests` changes. |
 
-The scheduled task runs `devflow update --config <machine copy>`; the copy (refreshed
-by `devflow install`/`setup`) is used only while a mirror's commit predates its
-`devflow.json`, so a project can adopt devflow before the change reaches main.
+The scheduled task runs `devflow update --config <machine copy>`. `devflow install` and `devflow setup` refresh the machine copy of `devflow.json`. devflow uses the machine copy only while a mirror's commit is older than its `devflow.json`, so a project can adopt devflow before the change reaches main.
 
 ## Previews (agent workflow)
 
@@ -131,28 +131,19 @@ by `devflow install`/`setup`) is used only while a mirror's commit predates its
 devflow preview start --places Lobby,Rally      # from the task worktree
 ```
 
-1. For each window, find it with the connector's `list_roblox_studios` (name
-   `<name>-<Place>-<session>.rbxl`), read `workspace.DevflowPatch`, review removals and
-   anything `UpdatedOutsideSource`, then set `workspace.DevflowApprove` to its `Token`.
-2. Before every Play, run `devflow preview preflight`'s script in that window's Edit
-   model. Play only if it succeeds; Server/Client `DevflowPlayDigest` must equal its digest.
-3. Edits autosync in Edit; Play is a frozen snapshot. Stop Play, wait for sync, rerun
-   preflight. `devflow preview status --session <id> --snapshot Lobby=<digest>` reports
-   whether a restart is required.
-4. `devflow preview stop --session <id>` closes the windows without saving and stops
-   their Rojo servers and watcher.
+1. For each window, find it with the connector's `list_roblox_studios` tool. The window is named `<name>-<Place>-<session>.rbxl`. Read `workspace.DevflowPatch`, review the removals and anything marked `UpdatedOutsideSource`, then set `workspace.DevflowApprove` to its `Token`.
+2. Before every Play, run the script from `devflow preview preflight` in that window's Edit model. Play only if the script succeeds. The Server and Client `DevflowPlayDigest` must equal its digest.
+3. Edits sync automatically in Edit mode, but Play runs a frozen snapshot. To test new edits, stop Play, wait for the sync, and rerun the preflight. `devflow preview status --session <id> --snapshot Lobby=<digest>` tells you whether a restart is required.
+4. Run `devflow preview stop --session <id>`. It closes the windows without saving and stops their Rojo servers and the watcher.
 
-Closing a preview Studio also retires that window's Rojo server and launcher after
-a ten-second grace period. Other windows in the session keep syncing; once none
-remain, the watcher exits and records the session as stopped. Source changes are
-checked every five seconds, with shared paths scanned once per session. Explicit
-`preview stop` is still the preferred way to finish a preview. Session logs and
-local place copies are retained for inspection. Passing the full `session.json`
-path to `preview stop --session` also works outside a checkout or after its
-worktree has been removed. Reused process IDs are never terminated.
+If you close a preview Studio window, devflow retires that window's Rojo server and launcher after a 10-second grace period. The other windows in the session keep syncing. When no windows remain, the watcher exits and records the session as stopped. Running `preview stop` is still the preferred way to finish.
 
-The game side contract: in Studio, read `workspace:GetAttribute(gameSessionAttribute)`
-and namespace DataStores by it, so concurrent previews never share saves.
+- devflow checks for source changes every 5 seconds and scans shared paths once per session.
+- devflow keeps the session logs and local place copies so you can inspect them.
+- `preview stop --session` also accepts the full path to `session.json`, so it works outside a checkout or after the worktree is removed.
+- devflow never terminates a process whose ID was reused.
+
+In Studio, your game must read `workspace:GetAttribute(gameSessionAttribute)` and namespace its DataStores by that value, so concurrent previews never share saves.
 
 ## Suggested AGENTS.md section
 
@@ -174,8 +165,11 @@ and namespace DataStores by it, so concurrent previews never share saves.
   and never save or publish the preview copy.
 ```
 
-Opting out leaves nothing behind: `devflow uninstall`, `rojo plugin install` (stock
-plugin), then delete `%LOCALAPPDATA%\devflow` and its Rokit/PATH entry.
+To opt out and remove everything devflow added:
+
+1. Run `devflow uninstall`.
+2. Run `rojo plugin install` to restore the stock plugin.
+3. Delete `%LOCALAPPDATA%\devflow` and its Rokit/PATH entry.
 
 ## Building
 
@@ -186,9 +180,10 @@ lune setup && luau-lsp analyze --platform=standard src scripts   # strict types 
 lune run scripts/build.luau --zip    # dist/devflow.exe and the release zip
 ```
 
-Release: tag `vX.Y.Z` and attach `roblox-devflow-X.Y.Z-windows-x86_64.zip`
-(`gh release create vX.Y.Z dist/*.zip`). For local testing without installing, set
-`DEVFLOW_SELF` to the built exe so preview watchers use it.
+To release, tag `vX.Y.Z` and attach `roblox-devflow-X.Y.Z-windows-x86_64.zip`:
 
-The plugin patch is anchored to Rojo 7.7.0 source; a different Rojo version is refused
-until the anchors are checked.
+`gh release create vX.Y.Z dist/*.zip`
+
+To test locally without installing, set `DEVFLOW_SELF` to the built exe so that preview watchers use it.
+
+The plugin patch is anchored to the Rojo 7.7.0 source. devflow refuses other Rojo versions until someone checks the anchors against them.
