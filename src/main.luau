@@ -12,6 +12,7 @@ local Building = require("./building")
 local Combine = require("./combine")
 local Config = require("./config")
 local Git = require("./git")
+local Huddle = require("./huddle")
 local InGame = require("./ingame")
 local Init = require("./newconfig")
 local Machine = require("./machine")
@@ -29,7 +30,7 @@ local Unit = require("./unit")
 local Util = require("./util")
 local Window = require("./window")
 
-local VERSION = "0.5.0"
+local VERSION = "0.6.0"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees
@@ -526,6 +527,9 @@ local function main(argv: { string }): number
 	end
 	local worked = work(command, args)
 	if worked then
+		if command == "open" or command == "play" or command == "test" or command == "capture" then
+			Huddle.news(Window.defaultWorktree(flag(args, "worktree")))
+		end
 		return worked
 	end
 	local config = Config.load(nil, flag(args, "config"))

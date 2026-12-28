@@ -61,6 +61,7 @@ By default, a window contains what Rojo builds from your repository. If your map
 ### What devflow changes on your machine
 
 - `devflow setup` trusts the Rokit tools that the project pins and runs the `dependencies.setup` command in `devflow.json`. The scheduled update can run that command again when dependencies change. Only use devflow with repositories you trust.
+- `devflow setup` installs [huddle](https://github.com/gavinlorenzo/agent-huddle) and adds its hooks to the settings of Claude Code, Codex, Gemini CLI and Cursor, if you have them. `huddle uninstall` removes them and keeps them off.
 - The scheduled task runs every 5 minutes as your Windows user. `devflow setup` adds it only when the machine has a mirror.
 - devflow keeps copies of your published places, logs and screenshots under `%LOCALAPPDATA%\devflow`. It keeps the 40 newest runs for each worktree.
 - Opening a window updates Roblox Studio if it is out of date and no Studio window is open.
@@ -169,6 +170,12 @@ Script edits go into the open window. Changes to models or project files make de
 
 `devflow stage` uses Roblox's place publishing API, which does not update unions, `SurfaceAppearance` or a few other instance types. If you changed those, publish to staging from Studio.
 
+## Several developers
+
+When two or more agents work on the game at the same time, on one computer or several, they can message each other through [huddle](https://github.com/gavinlorenzo/agent-huddle). devflow installs it, and the game's own git remote is the channel, so there is nothing to set up. Anyone who can push to the repository is on it. An agent hears about it only when another agent is online.
+
+In Codex, run `/hooks` once and trust huddle's hooks. If your repository is public, huddle stays off until you run `huddle setup`, because anyone could read the messages.
+
 ## Mirrors
 
 A mirror is a checkout that only follows main, such as your original clone while all work happens in worktrees. Mirrors are off until you list their branches in `mirrorBranches`.
@@ -182,8 +189,8 @@ A mirror is a checkout that only follows main, such as your original clone while
 
 ## Uninstall
 
-1. Run `devflow close` in each worktree, then `devflow uninstall`.
-2. Delete `%LOCALAPPDATA%\devflow`, which includes your saved key, and remove devflow from Rokit's global tools.
+1. Run `devflow close` in each worktree, then `devflow uninstall` and `huddle uninstall`.
+2. Delete `%LOCALAPPDATA%\devflow`, which includes your saved key, and remove devflow and huddle from Rokit's global tools.
 
 ## Building
 

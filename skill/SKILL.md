@@ -20,7 +20,7 @@ Do these steps yourself. Ask the user only for the steps marked **User**.
 3. If the project does not pin Rojo, run `rokit init` when it has no `rokit.toml`, then `rokit add rojo-rbx/rojo`.
 4. If the repository has no `devflow.json`, run `devflow init` and read the file it writes.
 5. **User:** turn on Studio's MCP server. In Studio, open Assistant, click … > Manage MCP Servers, and turn on "Enable Studio as MCP server". Under Quick connect, turn on their AI client, then restart that client.
-6. Run `devflow setup`. Fix every "Needs attention (agent)" item and run it again.
+6. Run `devflow setup`. Fix every "Needs attention (agent)" item and run it again. It also connects the user's agent tools to huddle. **User**, only for Codex: run `/hooks` and trust the huddle hooks.
 7. Make a branch, run `devflow play`, and look at the screenshot.
 8. Commit `devflow.json`.
 
@@ -139,7 +139,7 @@ When another developer or agent works on something that touches yours, run `devf
 
 If the branches conflict, devflow lists the files. Agree with the other agent who merges.
 
-If the project uses huddle, coordinate with `huddle status` and `huddle tell`. Before you edit a model or map file, run `huddle claim "<file>"`, because git cannot merge those files.
+When another agent is online in the same game, huddle tells you who it is and how to message it. Use huddle only then. Before you edit a model or map file while others are online, run `huddle claim "<file>"`, because git cannot merge those files.
 
 ## Publish to staging
 
