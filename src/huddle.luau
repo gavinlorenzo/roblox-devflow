@@ -8,7 +8,7 @@ local Util = require("./util")
 
 local Huddle = {}
 
-local SPEC = "gavinlorenzo/agent-huddle@0.3.1"
+local SPEC = "gavinlorenzo/agent-huddle@0.3.2"
 
 local function rokitFile(...: string): string
 	return Util.join(process.env.USERPROFILE or "", ".rokit", ...)
