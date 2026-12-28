@@ -16,7 +16,7 @@ If `devflow` is not found, try `& "$env:USERPROFILE\.rokit\bin\devflow.exe"` in 
 Do these steps yourself. Ask the user only for the steps marked **User**.
 
 1. Install Rokit if `rokit --version` fails. In PowerShell: `Invoke-RestMethod https://raw.githubusercontent.com/rojo-rbx/rokit/main/scripts/install.ps1 | Invoke-Expression`
-2. Run `rokit trust gavinlorenzo/roblox-devflow`, then `rokit add --global gavinlorenzo/roblox-devflow`.
+2. Run `rokit trust gavinlorenzo/roblox-devflow`, then `rokit add --global gavinlorenzo/roblox-devflow devflow`.
 3. If the project does not pin Rojo, run `rokit init` when it has no `rokit.toml`, then `rokit add rojo-rbx/rojo`.
 4. If the repository has no `devflow.json`, run `devflow init` and read the file it writes.
 5. **User:** turn on Studio's MCP server. In Studio, open Assistant, click … > Manage MCP Servers, and turn on "Enable Studio as MCP server". Under Quick connect, turn on their AI client, then restart that client.

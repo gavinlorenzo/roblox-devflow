@@ -37,7 +37,7 @@ Set up devflow for this game. Read https://raw.githubusercontent.com/gavinlorenz
 
    ```
    rokit trust gavinlorenzo/roblox-devflow
-   rokit add --global gavinlorenzo/roblox-devflow
+   rokit add --global gavinlorenzo/roblox-devflow devflow
    devflow skill install
    ```
 
