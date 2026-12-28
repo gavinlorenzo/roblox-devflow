@@ -41,7 +41,7 @@ Set up devflow for this game. Read https://raw.githubusercontent.com/gavinlorenz
    devflow skill install
    ```
 
-   `devflow skill install` teaches Claude Code and Codex how to use devflow. Add `--project` to put the skill in the repository for your whole team. To update devflow later, run `rokit update --global`, then `devflow skill install` and `devflow setup` again.
+   `devflow skill install` teaches Claude Code and Codex how to use devflow. Add `--project` to put the skill in the repository for your whole team.
 3. In your game's repository, run:
 
    ```
@@ -57,6 +57,18 @@ Then commit `devflow.json`, make a branch, and run `devflow play`.
 ### If your map is only in the published place
 
 By default, a window contains what Rojo builds from your repository. If your map, art or settings are only in the published place, set [`assetSource`](#devflowjson) to that place's ID. Windows then start from a copy of it, called a baseline, and your code comes from the worktree. devflow needs an [Open Cloud key](#open-cloud-key) to download the copy, and downloads a new one when you publish.
+
+### Update devflow
+
+In PowerShell:
+
+```
+rokit update --global devflow
+cd ~\.rokit; rokit install   # downloads it
+devflow skill install
+```
+
+Then run `devflow setup` in your game's repository.
 
 ### What devflow changes on your machine
 
