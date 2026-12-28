@@ -237,7 +237,7 @@ local function main(argv: { string }): number
 		print(if #messages == 0 then "All mirror Rojo servers already serve the mirror" else table.concat(messages, "\n"))
 	elseif command == "preview" and sub == "start" then
 		local places = flag(args, "places")
-		assert(places, "--places is required, e.g. --places Lobby,Rally")
+		assert(places, "--places is required, e.g. --places Lobby,Arena")
 		Preview.start(config, flag(args, "worktree"), places:split(","), flag(args, "studio"), tonumber(flag(args, "port")) or 34900)
 	elseif command == "preview" and sub == "status" then
 		Preview.status(config, Preview.resolve(config, flag(args, "session") :: string), pairsFlag(args, "studio-id"), pairsFlag(args, "snapshot"))

@@ -7,7 +7,7 @@ local source = fs.readFile('studio/PreviewConnection.luau')
 local session = string.rep('a', 32)
 local attributes = {
  DevflowSession = session,
- DevflowProject = 'rwaf-Rally-' .. session,
+ DevflowProject = 'mygame-Arena-' .. session,
  DevflowReviewedSession = session,
  DevflowApprove = 'patch-token',
  DevflowVerifiedDigest = 'digest',
@@ -15,7 +15,7 @@ local attributes = {
 local edit, studio = false, true
 local bridge = luau.load(source, { environment = setmetatable({
  script = { Parent = { SourceVerifier = {} } }, require = function() return {} end,
- game = { PlaceId = 97033891194449, GameId = 10770223726, GetService = function(_, name)
+ game = { PlaceId = 456, GameId = 789, GetService = function(_, name)
   if name == 'RunService' then return {IsEdit=function() return edit end, IsStudio=function() return studio end,Stop=function() attributes.Stopped=true end} end
   assert(name == 'HttpService')
   return {GenerateGUID=function() return 'patch-token' end, JSONEncode=function(_,value) return serde.encode('json',value) end}
@@ -23,7 +23,7 @@ local bridge = luau.load(source, { environment = setmetatable({
  workspace = {GetAttribute=function(_,name) return attributes[name] end, SetAttribute=function(_,name,value) attributes[name]=value end},
  warn = function() end,
  }, {__index=getfenv()}) })()
-local server = {projectName=attributes.DevflowProject, gameId=10770223726, placeId=97033891194449}
+local server = {projectName=attributes.DevflowProject, gameId=789, placeId=456}
 local patch = {added={},updated={},removed={}}
 assert(bridge.confirm({},patch,server)=='Abort', 'Reviewed Play copy accepted destructive reconciliation')
 bridge.attach({})

@@ -1,8 +1,10 @@
 # roblox-devflow
 
-devflow keeps your local copies of a Roblox/Rojo project up to date. It also runs isolated Studio previews of task worktrees and checks that each preview runs the worktree's source. It runs on Windows only.
+devflow keeps your local copies of a Roblox/Rojo project up to date. It also runs isolated Studio previews of task worktrees and checks that each preview runs the worktree's source. You install it once per machine, and each project has one `devflow.json` file for its settings.
 
-You install the tool once and use it across projects. Each repository has one `devflow.json` file that holds all of its project-specific settings.
+It is built for people who work in several git worktrees at once, often with coding agents, and need to know which code each Studio window is running.
+
+You need Windows, Git, Roblox Studio, [Rokit](https://github.com/rojo-rbx/rokit) 1.x and a project that uses Rojo 7.7.0. devflow refuses other Rojo versions.
 
 devflow has four features:
 
@@ -30,31 +32,40 @@ devflow has four features:
 
 ## Install
 
-We split the setup so that an agent can do almost all of it. Only the first two steps need you, because they use your own accounts.
+You can run these steps yourself or have a coding agent run them.
 
-**User (once per machine):**
+1. Install devflow:
 
-1. Get GitHub access to this private repository. Rokit also needs a token with read access: create a fine-grained token limited to this repository, with **Contents: read**. Run this command yourself, and don't give the token to an agent:
+   ```
+   rokit trust gavinlorenzo/roblox-devflow
+   rokit add --global gavinlorenzo/roblox-devflow
+   ```
 
-   `rokit authenticate github --token <token>`
-2. Create an Open Cloud key (see [Open Cloud key](#open-cloud-key)). The agent starts `devflow key set`, which opens a prompt window on your screen. Paste the key into that window, never into the chat.
-
-**Agent (from a checkout of the project):**
-
-1. If [Rokit](https://github.com/rojo-rbx/rokit) 1.x is missing, install it. Then run `rokit trust gavinlorenzo/roblox-devflow` and `rokit add --global gavinlorenzo/roblox-devflow`. If Rokit reports no release or a GitHub error, user step 1 isn't done yet. To update later, run `rokit update --global`.
-2. Run `devflow setup`. You can run it as many times as you like. It:
+   To update later, run `rokit update --global`.
+2. Add a [`devflow.json`](#devflowjson) to the root of your project's repository.
+3. Create an [Open Cloud key](#open-cloud-key) and run `devflow key set`. It opens a separate window for the key. If an agent is doing the setup, it can run this command, but paste the key into that window yourself and never into the chat.
+4. From a checkout of the project, run `devflow setup`. You can run it as many times as you like. It:
    - trusts and installs the project's pinned tools
    - installs dependencies
    - adds the Rojo preview bridge and backs up the plugin
    - restarts the mirror Rojo servers
    - installs the scheduled update
    - refreshes the baselines when a key exists
-   - ends with a list of "Needs attention (agent)" items, which you fix, and "Needs the user" items, which you pass on to the user
+   - ends with a list of "Needs attention (agent)" items, which an agent can fix, and "Needs the user" items, which only you can do
 
    On a machine that should run the long-running Rojo servers, add `--mirror <directory>` to create the serve-branch mirror.
-3. Pass the user steps on to the user. When the user is ready, start `devflow key set`. Rerun `devflow setup` until only the note about the Studio connector remains, then run `devflow check`.
+5. Rerun `devflow setup` until only the note about the Studio connector remains, then run `devflow check`.
 
-For agent-driven previews, the user installs the Roblox Studio MCP connector in Studio and in the agent client. Studio windows that were open before a plugin update need a restart.
+For agent-driven previews, install the Roblox Studio MCP connector in Studio and in your agent client. Studio windows that were open before a plugin update need a restart.
+
+### What devflow changes on your machine
+
+- `devflow setup` replaces the installed Rojo Studio plugin with a patched copy. Backups go in `%LOCALAPPDATA%\devflow\plugin-backups`.
+- `devflow setup` trusts the Rokit tools that the project pins and runs the `dependencies.setup` command in `devflow.json`. The scheduled update can run that command again when dependencies change. Only use devflow with repositories you trust.
+- The scheduled task runs every 5 minutes as your Windows user. `devflow setup` adds it only when the machine has a mirror.
+- `devflow preview start` updates Roblox Studio if it is out of date and no Studio window is open.
+
+[Uninstall](#uninstall) explains how to undo this.
 
 ### Open Cloud key
 
@@ -128,10 +139,10 @@ The scheduled task runs `devflow update --config <machine copy>`. `devflow insta
 ## Previews (agent workflow)
 
 ```
-devflow preview start --places Lobby,Rally      # from the task worktree
+devflow preview start --places Lobby,Arena      # from the task worktree
 ```
 
-1. For each window, find it with the connector's `list_roblox_studios` tool. The window is named `<name>-<Place>-<session>.rbxl`. Read `workspace.DevflowPatch`, review the removals and anything marked `UpdatedOutsideSource`, then set `workspace.DevflowApprove` to its `Token`.
+1. For each window, find it with the connector's `list_roblox_studios` tool. The window is named `<worktree folder>-<Place>-<first 8 characters of the session id>.rbxl`. Read `workspace.DevflowPatch`, review the removals and anything marked `UpdatedOutsideSource`, then set `workspace.DevflowApprove` to its `Token`.
 2. Before every Play, run the script from `devflow preview preflight` in that window's Edit model. Play only if the script succeeds. The Server and Client `DevflowPlayDigest` must equal its digest.
 3. Edits sync automatically in Edit mode, but Play runs a frozen snapshot. To test new edits, stop Play, wait for the sync, and rerun the preflight. `devflow preview status --session <id> --snapshot Lobby=<digest>` tells you whether a restart is required.
 4. Run `devflow preview stop --session <id>`. It closes the windows without saving and stops their Rojo servers and the watcher.
@@ -165,11 +176,11 @@ In Studio, your game must read `workspace:GetAttribute(gameSessionAttribute)` an
   and never save or publish the preview copy.
 ```
 
-To opt out and remove everything devflow added:
+## Uninstall
 
 1. Run `devflow uninstall`.
 2. Run `rojo plugin install` to restore the stock plugin.
-3. Delete `%LOCALAPPDATA%\devflow` and its Rokit/PATH entry.
+3. Delete `%LOCALAPPDATA%\devflow`, which includes your saved key, and remove devflow from Rokit's global tools.
 
 ## Building
 
@@ -186,4 +197,8 @@ To release, tag `vX.Y.Z` and attach `roblox-devflow-X.Y.Z-windows-x86_64.zip`:
 
 To test locally without installing, set `DEVFLOW_SELF` to the built exe so that preview watchers use it.
 
-The plugin patch is anchored to the Rojo 7.7.0 source. devflow refuses other Rojo versions until someone checks the anchors against them.
+The plugin patch depends on exact lines in the Rojo 7.7.0 source. To support another Rojo version, check the replacements in `src/plugin.luau` against that version's source, then change `REQUIRED_VERSION` in `src/rojo.luau`.
+
+## License
+
+[MIT](LICENSE). The released `devflow.exe` includes the [Lune](https://github.com/lune-org/lune) runtime, which is licensed under MPL-2.0.

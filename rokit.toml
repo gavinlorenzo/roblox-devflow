@@ -1,3 +1,4 @@
 [tools]
 lune = "lune-org/lune@0.10.5"
 darklua = "seaofvoices/darklua@0.16.0"
+luau-lsp = "JohnnyMorganz/luau-lsp@1.70.0"
