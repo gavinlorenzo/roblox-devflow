@@ -16,10 +16,18 @@ end
 
 function Huddle.setup(root: string): string
 	local program, manifest = rokitFile("bin", "huddle.exe"), rokitFile("rokit.toml")
-	if not fs.isFile(program) or not fs.isFile(manifest) or not fs.readFile(manifest):find(SPEC, 1, true) then
-		Util.run("rokit", { "trust", (SPEC:gsub("@.*$", "")) }, root)
-		Util.run("rokit", { "add", "--global", "--force", SPEC, "huddle" }, root)
+	local id = (SPEC:gsub("@.*$", ""))
+	local tools = if fs.isFile(manifest) then fs.readFile(manifest) else ""
+	Util.run("rokit", { "trust", id }, root)
+	-- Rokit's add leaves a tool that is already there on its old version.
+	if not tools:find(id .. "@", 1, true) then
+		Util.run("rokit", { "add", "--global", SPEC, "huddle" }, root)
+	elseif not tools:find(SPEC, 1, true) then
+		Util.run("rokit", { "update", "--global", SPEC }, root)
+		-- Update only changes the list. Install, in Rokit's own folder, downloads the global tools.
+		Util.run("rokit", { "install" }, rokitFile())
 	end
+	assert(fs.isFile(program) and fs.readFile(manifest):find(SPEC, 1, true), "Rokit did not install " .. SPEC)
 	return table.concat(Util.lines(Util.run(program, { "connect" }, root)), "\n           ")
 end
 

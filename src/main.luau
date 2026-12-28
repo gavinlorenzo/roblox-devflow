@@ -30,7 +30,7 @@ local Unit = require("./unit")
 local Util = require("./util")
 local Window = require("./window")
 
-local VERSION = "0.6.1"
+local VERSION = "0.6.2"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees

@@ -41,7 +41,7 @@ Set up devflow for this game. Read https://raw.githubusercontent.com/gavinlorenz
    devflow skill install
    ```
 
-   `devflow skill install` teaches Claude Code and Codex how to use devflow. Add `--project` to put the skill in the repository for your whole team. To update devflow later, run `rokit update --global`, then `devflow skill install` again.
+   `devflow skill install` teaches Claude Code and Codex how to use devflow. Add `--project` to put the skill in the repository for your whole team. To update devflow later, run `rokit update --global`, then `devflow skill install` and `devflow setup` again.
 3. In your game's repository, run:
 
    ```
@@ -172,9 +172,9 @@ Script edits go into the open window. Changes to models or project files make de
 
 ## Several developers
 
-When two or more agents work on the game at the same time, on one computer or several, they can message each other through [huddle](https://github.com/gavinlorenzo/agent-huddle). devflow installs it, and the game's own git remote is the channel, so there is nothing to set up. Anyone who can push to the repository is on it. An agent hears about it only when another agent is online.
+When two or more agents work on the game at the same time, on one computer or several, they can message each other through [huddle](https://github.com/gavinlorenzo/agent-huddle). devflow installs it, and the game's own git remote is the channel, so there is nothing to set up. Anyone who can push to the repository is on it. An agent hears about it only when another agent is online. A message to an idle Claude Code or Codex agent wakes it, and `huddle wake off` turns that off.
 
-In Codex, run `/hooks` once and trust huddle's hooks. If your repository is public, huddle stays off until you run `huddle setup`, because anyone could read the messages.
+In Codex, run `/hooks` and trust huddle's hooks. If your repository is public, huddle stays off until you run `huddle setup`, because anyone could read the messages.
 
 ## Mirrors
 
