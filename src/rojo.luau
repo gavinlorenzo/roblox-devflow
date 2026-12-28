@@ -6,9 +6,6 @@ local Util = require("./util")
 
 local Rojo = {}
 
--- Versions whose Studio plugin the preview bridge patch has been checked against.
-Rojo.SUPPORTED = { "7.7.0", "7.7.1", "7.8.0", "7.8.1" }
-
 export type Source = "not running" | "mirror" | "another checkout" | "unverified (relative path)"
 -- `pid` is nil when nothing listens on the port.
 export type ServerStatus = { place: string, port: number, pid: number?, source: Source, responding: boolean }
@@ -29,7 +26,7 @@ function Rojo.absolutize(node: any, base: string)
 	end
 end
 
--- File-system roots a project maps; the preview watcher polls these.
+-- File-system roots a project maps; they decide when a window must reopen.
 function Rojo.fileRoots(node: any, into: { string }?): { string }
 	local roots = into or {}
 	if type(node) ~= "table" then
@@ -47,43 +44,13 @@ function Rojo.fileRoots(node: any, into: { string }?): { string }
 	return roots
 end
 
--- Folders below a service that opt out of Rojo ownership ($ignoreUnknownInstances);
--- the source verifier does not treat unknown scripts inside them as stale.
-function Rojo.optOuts(tree: any, services: { string }): { { string } }
-	local found = {}
-	local function walk(node: any, path: { string })
-		if type(node) ~= "table" then
-			return
-		end
-		if #path > 1 and node["$ignoreUnknownInstances"] == true then
-			table.insert(found, table.clone(path))
-			return
-		end
-		for key, value in node do
-			if type(key) == "string" and key:sub(1, 1) ~= "$" then
-				local child = table.clone(path)
-				table.insert(child, key)
-				walk(value, child)
-			end
-		end
-	end
-	for _, service in services do
-		walk(tree[service], { service })
-	end
-	return found
-end
-
--- The Rojo version that `directory` pins; throws if devflow does not support it.
+-- The Rojo version that `directory` pins.
 function Rojo.version(directory: string?): string
 	local ok, output = pcall(Util.run, "rojo", { "--version" }, directory)
 	if not ok then
 		error("Rojo is not available here; add it to the project with: rokit add rojo-rbx/rojo", 0)
 	end
-	local version = (output :: string):gsub("^Rojo%s+", "")
-	if not table.find(Rojo.SUPPORTED, version) then
-		error(`Rojo {version} is not supported; pin one of {table.concat(Rojo.SUPPORTED, ", ")} in the project's rokit.toml or aftman.toml`, 0)
-	end
-	return version
+	return (((output :: string):gsub("^Rojo%s+", "")))
 end
 
 function Rojo.serverStatus(config: Config.Config, mirror: string?): { ServerStatus }

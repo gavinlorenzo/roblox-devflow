@@ -1,9 +1,8 @@
--- Remote URL matching, relocated Rojo projects and the Rojo plugin patch.
-local fs = require("@lune/fs")
-local process = require("@lune/process")
-local roblox = require("@lune/roblox")
+-- Remote URL matching, project paths, text helpers and the staging guard.
+local luau = require("@lune/luau")
 local Config = require("../src/config")
 local Rojo = require("../src/rojo")
+local Staging = require("../src/staging")
 local Util = require("../src/util")
 
 local config = { repository = { origins = { "git@github.com:Me/Game.git" } } } :: any
@@ -22,23 +21,19 @@ assert((tree.B["$path"] :: any).optional == "C:\\game\\maybe", "optional $path s
 assert(#Rojo.fileRoots(tree) == 2, "optional $path is not watched")
 
 assert(Util.message("broken\nstack traceback:\n\tline") == "broken")
-print("Config: remote URLs, optional paths and error messages pass")
 
--- Pass folders holding Rojo.rbxm release files as Rojo-<version>.rbxm to check every supported plugin.
-local plugins = process.args[1]
-if plugins then
-	local source = fs.readFile("src/plugin.luau")
-	for _, version in Rojo.SUPPORTED do
-		local root = roblox.deserializeModel(fs.readFile(`{plugins}/Rojo-{version}.rbxm`))[1] :: any
-		local app = root:FindFirstChild("Plugin").App.Source :: string
-		local count = 0
-		for quote, anchor in source:gmatch("source = replace%(source, (['\"])(.-)%1,%s") do
-			local text = anchor:gsub("\\n", "\n"):gsub("\\t", "\t")
-			local start, stop = app:find(text, 1, true)
-			assert(start and not app:find(text, stop + 1, true), `Rojo {version}: patch anchor missing or repeated: {text}`)
-			count += 1
-		end
-		assert(count == 12, `checked {count} anchors, expected 12`)
-		print(`Rojo {version}: {count} patch anchors found, plugin version {Util.trim(root.Version.Value)}`)
-	end
+for _, text in { "plain", "]]", "a]=]b", "ends with ]", "ends with ]=", "\nleading newline", "" } do
+	assert(luau.load("return " .. Util.longString(text))() == text, "long string changed: " .. text)
 end
+for text, encoded in { [""] = "", f = "Zg==", fo = "Zm8=", foo = "Zm9v", ["foobar\0\255"] = "Zm9vYmFyAP8=" } do
+	assert(buffer.tostring(Util.fromBase64(encoded)) == text, "base64 decoded wrongly: " .. encoded)
+end
+assert(Util.relative("C:\\game\\Lobby", "C:\\game\\Assets\\Shop.rbxm") == "..\\Assets\\Shop.rbxm")
+assert(Util.relative("C:\\game", "C:\\game\\Shop.rbxm") == "Shop.rbxm")
+
+local game = { places = { { name = "Lobby", assetSource = 1 }, { name = "Arena", assetSource = 2 } }, staging = { Lobby = 9 } } :: any
+assert(Staging.targets(game, { "Lobby" })[1].id == 9)
+assert(not pcall(Staging.targets, game, { "Arena" }), "staged a place that has no staging id")
+game.staging.Lobby = 2
+assert(not pcall(Staging.targets, game, { "Lobby" }), "staging accepted another place's live id")
+print("Config: remote URLs, paths, text helpers and the staging guard pass")

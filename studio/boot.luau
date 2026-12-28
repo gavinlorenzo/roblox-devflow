@@ -1,51 +1,64 @@
--- Runs inside a preview's Edit datamodel at launch (Studio --task RunScript).
--- devflow fills the double-underscore placeholders for each session.
-assert(#game:GetService("Players"):GetPlayers() == 0, "Team Create detected: refusing preview")
--- 0 means devflow.json gives this place no preview identity; DataStores then stay unavailable.
+-- Runs in a devflow window's Edit datamodel, through Studio's --task RunScript, which
+-- is the only place that may set these ids. 0 means the place has no test ids.
+assert(#game:GetService("Players"):GetPlayers() == 0, "Team Create is on in this file; devflow only opens local copies")
 if __PLACE__ ~= 0 then
 	game:SetUniverseId(__UNIVERSE__)
 	game:SetPlaceId(__PLACE__)
 end
-local metadata = {
-	DevflowSession = "__SESSION__",
-	DevflowSourceSha = "__SOURCE_SHA__",
-	DevflowSourceDirty = __SOURCE_DIRTY__,
-	DevflowWorktree = [==[__WORKTREE__]==],
-	DevflowBranch = [==[__BRANCH__]==],
-	DevflowBaseSha = "__BASE_SHA__",
-	DevflowProject = "__PROJECT__",
-	DevflowBase = "__BASE__",
-	DevflowPort = __PORT__,
-}
-for name, value in metadata do
-	workspace:SetAttribute(name, value)
-end
--- The game reads this attribute (only in Studio) to keep preview saves separate.
-local gameAttribute = "__GAME_ATTRIBUTE__"
-if gameAttribute ~= "" then
-	workspace:SetAttribute(gameAttribute, "__SESSION__")
-end
-print("DEVFLOW_PREVIEW_READY", "__SESSION__", game.Name, game.PlaceId, game.GameId)
--- Rojo delivers the close signal to this Edit datamodel even during Play.
-local run = game:GetService("RunService")
-local wasRunning = false
-while true do
-	if run:IsRunning() and not wasRunning then
-		local verified = workspace:GetAttribute("DevflowVerifiedDigest")
-		if verified then
-			workspace:SetAttribute("DevflowPlayDigest", verified)
-		else
-			warn("[devflow] Unverified snapshot. Stop Play and run preflight in Edit.")
+
+-- Remembers what someone builds in this window, so devflow never reopens it and loses the work.
+local built = {}
+local function record()
+	local paths = {}
+	for item, path in built do
+		if item:IsDescendantOf(game) and #paths < 50 then
+			table.insert(paths, item:GetFullName())
+		elseif not item:IsDescendantOf(game) then
+			built[item] = nil
 		end
 	end
-	wasRunning = run:IsRunning()
-	local close = game:GetService("ServerStorage"):FindFirstChild("__DevflowClose")
-	if close and close:IsA("BoolValue") and close.Value then
-		run:Stop()
-		task.wait(1)
-		assert(not run:IsRunning(), "Stop Play before closing")
-		break
-	end
-	task.wait(0.1)
+	table.sort(paths)
+	workspace:SetAttribute("DevflowBuilt", table.concat(paths, "\n"))
 end
-print("DEVFLOW_PREVIEW_CLOSED", "__SESSION__")
+local pending = false
+local function changed()
+	if not pending then
+		pending = true
+		task.defer(function()
+			pending = false
+			record()
+		end)
+	end
+end
+for _, name in { "Workspace", "Lighting", "MaterialService", "ReplicatedFirst", "ReplicatedStorage", "ServerStorage", "SoundService", "StarterGui", "StarterPack", "StarterPlayer" } do
+	game:GetService(name).DescendantAdded:Connect(function(item)
+		if item:IsA("LuaSourceContainer") or item:IsA("Folder") or item:IsA("Camera") or not item.Archivable then
+			return
+		end
+		local parent = item.Parent
+		while parent and parent ~= game do
+			if built[parent] then
+				return
+			end
+			parent = parent.Parent
+		end
+		built[item] = true
+		changed()
+	end)
+end
+workspace:GetAttributeChangedSignal("DevflowCaptured"):Connect(function()
+	local captured = workspace:GetAttribute("DevflowCaptured")
+	for item in built do
+		local path = item:GetFullName()
+		if path == captured or path:sub(1, #captured + 1) == captured .. "." then
+			built[item] = nil
+		end
+	end
+	record()
+end)
+
+workspace:SetAttribute("DevflowReady", true)
+-- Studio quits without saving when this script ends.
+while not workspace:GetAttribute("DevflowClose") do
+	task.wait(0.2)
+end

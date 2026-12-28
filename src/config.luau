@@ -8,8 +8,8 @@ export type Place = {
 	name: string,
 	project: string, -- Rojo project file, relative to the checkout root
 	servePort: number?, -- port the mirror serves this place on
-	assetSource: number?, -- place whose published art/settings previews start from
-	previewPlace: number?, -- place identity a preview pretends to be
+	assetSource: number?, -- place whose published art and settings windows start from
+	previewPlace: number?, -- place id that windows use
 }
 
 export type Config = {
@@ -28,23 +28,17 @@ export type Config = {
 		gameSessionAttribute: string?,
 		requiredPaths: { string },
 		requiredContent: { { file: string, contains: string } },
-		verifyServices: { string },
 	},
+	tests: string, -- folder of *.test.luau files
+	cameras: { { name: string, place: string?, position: { number }, lookAt: { number } } },
+	limits: { parts: number? },
+	staging: { [string]: number }, -- place name to the staging place that devflow may publish to
 	dependencies: { manifests: { string }, setup: { string }? },
 }
 
 local Config = {}
 
 Config.FILE = "devflow.json"
-
-local DEFAULT_SERVICES = {
-	"ReplicatedFirst",
-	"ReplicatedStorage",
-	"ServerScriptService",
-	"ServerStorage",
-	"StarterGui",
-	"StarterPlayer",
-}
 
 -- "host/owner/repo" for any spelling of a remote URL (SSH, HTTPS, with or without .git).
 local function repositoryKey(url: string): string
@@ -113,6 +107,11 @@ function Config.load(start: string?, fallback: string?): Config
 	if repository.serveBranch and not table.find(mirrorBranches, repository.serveBranch) then
 		fail("repository.serveBranch must be one of mirrorBranches")
 	end
+	for index, camera in raw.cameras or {} do
+		if type(camera.name) ~= "string" or not camera.name:match("^[%w%-_]+$") or type(camera.position) ~= "table" or type(camera.lookAt) ~= "table" then
+			fail(`cameras[{index}] needs a name, a position and a lookAt`)
+		end
+	end
 	local preview = raw.preview or {}
 	local dependencies = raw.dependencies or {}
 	return {
@@ -131,8 +130,11 @@ function Config.load(start: string?, fallback: string?): Config
 			gameSessionAttribute = preview.gameSessionAttribute,
 			requiredPaths = preview.requiredPaths or {},
 			requiredContent = preview.requiredContent or {},
-			verifyServices = preview.verifyServices or DEFAULT_SERVICES,
 		},
+		tests = raw.tests or "tests/devflow",
+		cameras = raw.cameras or {},
+		limits = raw.limits or {},
+		staging = raw.staging or {},
 		dependencies = { manifests = dependencies.manifests or {}, setup = dependencies.setup },
 	}
 end

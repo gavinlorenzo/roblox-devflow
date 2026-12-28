@@ -1,50 +1,57 @@
 --!strict
--- devflow: keeps Roblox project checkouts, local Rojo servers and Studio preview
--- baselines current, and runs isolated, source-verified Studio previews of task
--- worktrees. Project specifics live in each repository's devflow.json.
+-- devflow: opens git worktrees of a Roblox game in Studio, playtests and tests them,
+-- brings building work back into git, and keeps local checkouts current. Project
+-- specifics live in each repository's devflow.json.
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 local Baselines = require("./baselines")
+local Building = require("./building")
 local Config = require("./config")
-local Embedded = require("./embedded")
 local Git = require("./git")
 local Init = require("./newconfig")
 local Machine = require("./machine")
 local Mirrors = require("./mirrors")
-local Plugin = require("./plugin")
-local Preview = require("./preview")
+local Play = require("./play")
 local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
 local Setup = require("./setup")
 local Skill = require("./skill")
+local Staging = require("./staging")
+local Studio = require("./studio")
+local Testing = require("./testing")
 local Util = require("./util")
+local Window = require("./window")
 
-local VERSION = "0.2.0"
+local VERSION = "0.3.0"
 
 local USAGE = [[
-devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
+devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees
 
-Run from any checkout of a project that has devflow.json.
-
+Set up
   devflow init                     Write a devflow.json for this repository
+  devflow setup [--mirror DIR]     Install what is missing and list what is left to do
   devflow skill install [--project]  Teach your coding agents devflow (--project: in this repository)
-  devflow setup [--mirror DIR]     Do every machine setup step an agent can; list the user's
-  devflow check                    Freshness report; exit 2 if this checkout is STALE
-  devflow update [--restart-rojo]  Fast-forward clean mirrors, refresh baselines
-  devflow install [--minutes 5]    Schedule `update` for this Windows user
-  devflow uninstall                Remove the scheduled update
-  devflow hold | resume            Pause / resume mirror updates
-  devflow baselines [--refresh]    Report (or download) preview baseline places
-  devflow baselines import <Place> <file.rbxl>   Use a place saved from Studio instead
-  devflow key set                  Store this user's Open Cloud key (DPAPI)
-  devflow plugin install           Add the preview bridge to the Rojo plugin
-  devflow rojo restart             Point the mirror's Rojo servers at the mirror
+  devflow key set                  Store your Open Cloud key, encrypted for this Windows user
 
-  devflow preview start [--places A,B] [--worktree DIR] [--studio EXE] [--port 34900]
-  devflow preview status --session ID [--studio-id Place=ID ...] [--snapshot Place=DIGEST ...]
-  devflow preview stop --session ID
-  devflow preview clean            Delete the place copies of finished previews
-  devflow preview preflight        Print the Luau to run in a preview's Edit model before Play
+Work on this worktree. Add --places A,B to choose places, or --worktree DIR
+  devflow open                     Open it in Studio, or update its open window
+  devflow play [--seconds 10] [--keep]   Update, press Play, and report errors with a screenshot
+  devflow test [NAME]              Run the project's *.test.luau files
+  devflow shots [NAME]             Take pictures from the project's fixed cameras
+  devflow capture PATH FILE.rbxm   Save something built in the window into the worktree
+  devflow close                    Close its windows without saving
+  devflow windows                  List every open devflow window
+  devflow stage [--dry-run]        Publish this commit to the staging game
+
+Keep this machine current
+  devflow check                    Report old checkouts and broken parts; exit 2 if this checkout is STALE
+  devflow baselines [--refresh]    Report (or download) copies of the published places
+  devflow baselines import <Place> <file.rbxl>   Use a place saved from Studio instead
+  devflow clean                    Delete leftover place copies of closed windows
+  devflow update [--restart-rojo]  Fast-forward clean mirrors, refresh baselines
+  devflow install [--minutes 5] | uninstall   Add or remove the scheduled update
+  devflow hold | resume            Pause / resume mirror updates
+  devflow rojo restart             Point the mirror's Rojo servers at the mirror
   devflow version
 ]]
 
@@ -79,21 +86,181 @@ local function flag(args: Args, name: string): string?
 	return list and list[#list]
 end
 
-local function sessionFlag(args: Args): string
-	local session = flag(args, "session")
-	assert(session, "pass --session <id or path to session.json>")
-	return session
+local function chosenPlaces(config: Config.Config, args: Args): { Config.Place }
+	local names = flag(args, "places")
+	if not names then
+		return config.places
+	end
+	local places = {}
+	for _, name in names:split(",") do
+		table.insert(places, Config.place(config, name))
+	end
+	return places
 end
 
-local function pairsFlag(args: Args, name: string): { [string]: string }
-	local result = {}
-	local values: { string } = args.flags[name] or {}
-	for _, value in values do
-		local key, item = value:match("^([^=]+)=(.+)$")
-		assert(key, `--{name} expects Place=value`)
-		result[key :: string] = item :: string
+local function withStudio(action: (client: Studio.Client) -> number): number
+	local client = Studio.connect()
+	local ok, result = pcall(action, client)
+	Studio.disconnect(client)
+	if not ok then
+		error(result, 0)
 	end
 	return result
+end
+
+-- Commands that work on one worktree. The worktree's own devflow.json applies.
+local function work(command: string, args: Args): number?
+	local worktree = Window.defaultWorktree(flag(args, "worktree"))
+	local config = Config.load(worktree)
+	local options = { studio = flag(args, "studio"), discard = flag(args, "discard") ~= nil }
+
+	local function ensure(client: Studio.Client, place: Config.Place): string
+		local started = os.clock()
+		local state, id, outcome = Window.ensure(client, config, worktree, place, options)
+		print(`{place.name}: {outcome} in {string.format("%.0f", os.clock() - started)} s, {state.branch} @ {state.sourceSha:sub(1, 8)}, studio_id {id}`)
+		return id
+	end
+
+	if command == "open" then
+		return withStudio(function(client)
+			for _, place in chosenPlaces(config, args) do
+				ensure(client, place)
+			end
+			return 0
+		end)
+	elseif command == "play" then
+		local seconds = tonumber(flag(args, "seconds") or "10")
+		assert(seconds, "--seconds needs a number")
+		return withStudio(function(client)
+			local failed = 0
+			for _, place in chosenPlaces(config, args) do
+				local id = ensure(client, place)
+				local directory = Play.runDirectory(config.name, "play-" .. place.name)
+				local ok, problem = pcall(function()
+					Play.start(client, id)
+					Util.wait(seconds)
+					local entries = Play.logs(client, id)
+					Play.printLogs(entries, Play.writeLogs(directory, entries))
+					print("  Screenshot: " .. Play.screenshot(client, id, "Client", Util.join(directory, "client")))
+					failed += #Play.errors(entries)
+				end)
+				if ok and flag(args, "keep") then
+					print("  Still playing. Test it with the Studio MCP tools, then run devflow play or devflow close")
+				else
+					pcall(Play.stop, client, id)
+				end
+				if not ok then
+					error(problem, 0)
+				end
+			end
+			return if failed > 0 then 1 else 0
+		end)
+	elseif command == "test" then
+		local filter = args.positional[2]
+		local tests = Testing.find(config, worktree, filter)
+		if #tests == 0 then
+			error(`No tests{if filter then ` matching {filter}` else ""} in {Testing.directory(config, worktree)}`, 0)
+		end
+		return withStudio(function(client)
+			local studios: { [string]: string } = {}
+			local failed = 0
+			for _, test in tests do
+				local place = Config.place(config, test.place)
+				local id = studios[place.name] or ensure(client, place)
+				studios[place.name] = id
+				if Testing.run(client, config, id, test) then
+					failed += 1
+				end
+			end
+			print(`{#tests - failed} of {#tests} tests passed`)
+			if failed == 0 and not filter then
+				Testing.recordPass(config, worktree)
+			end
+			return if failed > 0 then 1 else 0
+		end)
+	elseif command == "shots" then
+		if #config.cameras == 0 then
+			error('devflow.json has no cameras; add { "name", "place", "position", "lookAt" } entries under "cameras"', 0)
+		end
+		return withStudio(function(client)
+			local directory = Play.runDirectory(config.name, "shots-" .. (args.positional[2] or "current"):gsub("[^%w%-_]", "-"))
+			local count = 0
+			for _, place in chosenPlaces(config, args) do
+				count += Building.shots(client, config, ensure(client, place), place.name, directory)
+			end
+			print(`Took {count} pictures in {directory}`)
+			return 0
+		end)
+	elseif command == "capture" then
+		local path, output = args.positional[2], args.positional[3]
+		assert(path and output and output:match("%.rbxm$"), "usage: devflow capture <Workspace.Thing> <file.rbxm> [--places Place]")
+		local places = chosenPlaces(config, args)
+		assert(#places == 1, "This project has several places; choose one with --places")
+		return withStudio(function(client)
+			local state, id = Window.current(client, config, worktree, places[1])
+			local file = Util.full(output)
+			local parts = Building.capture(client, id, path, file, config.limits.parts)
+			print(`Saved {path} ({parts} parts) to {file}`)
+			if Building.isMapped(worktree, places[1], path, state.directory) then
+				Building.markCaptured(client, id, path)
+				print("Your Rojo project includes it, so it is part of this branch. Commit the file to keep it.")
+				return 0
+			end
+			print(`Your Rojo project does not include it yet. In {places[1].project}, {Building.mapping(places[1], worktree, path, file)}`)
+			print("Then run the same capture command again.")
+			return 1
+		end)
+	elseif command == "close" then
+		return withStudio(function(client)
+			local wanted = {}
+			for _, place in chosenPlaces(config, args) do
+				wanted[place.name] = true
+			end
+			for _, state in Window.all(config) do
+				if Util.samePath(state.worktree, worktree) and wanted[state.place] and Util.ownedAlive(state.studio) then
+					if not options.discard then
+						Window.assertNoBuilding(client, state)
+					end
+					Window.close(client, state)
+					print(`Closed {state.place}`)
+				end
+			end
+			return 0
+		end)
+	elseif command == "stage" then
+		local names = {}
+		for _, place in chosenPlaces(config, args) do
+			if flag(args, "places") or config.staging[place.name] then
+				table.insert(names, place.name)
+			end
+		end
+		if #names == 0 then
+			error('devflow.json has no staging places; add { "Place": id } under "staging"', 0)
+		end
+		local targets = Staging.targets(config, names)
+		local problem = Staging.problem(config, worktree, #Testing.find(config, worktree))
+		if problem then
+			error(`Not published: {problem}`, 0)
+		end
+		for _, status in Baselines.sync(config, true, names) do
+			assert(status.status ~= "stale" and status.status ~= "unknown" and status.status ~= "failed", status.message)
+		end
+		-- Build everything first, so a build error cannot leave half the places published.
+		local contents = {}
+		for _, target in targets do
+			contents[target.id] = Window.build(config, worktree, target.place)
+			print(`Built {target.place.name} ({#contents[target.id] // 1024} KB) for staging place {target.id}`)
+		end
+		if flag(args, "dry-run") then
+			print("Dry run: nothing was published")
+			return 0
+		end
+		for _, target in targets do
+			print(`Published {target.place.name} to staging place {target.id}, version {Staging.publish(target, contents[target.id])}`)
+		end
+		return 0
+	end
+	return nil
 end
 
 local function check(config: Config.Config): number
@@ -149,11 +316,9 @@ local function check(config: Config.Config): number
 	elseif #config.repository.mirrorBranches > 0 then
 		print(`Scheduled update: {if scheduled.kind == "ok" then scheduled.state else "NOT INSTALLED (devflow setup)"}`)
 	end
-	local versionOk, version = pcall(Rojo.version, here)
-	if not versionOk then
-		print("WARNING: " .. Util.message(version))
-	elseif not Plugin.installed(version) then
-		print("WARNING: Studio's Rojo plugin lacks this version of the devflow bridge (devflow setup)")
+	local rojoOk, rojo = pcall(Rojo.version, here)
+	if not rojoOk then
+		print("WARNING: " .. Util.message(rojo))
 	end
 	return if stale then 2 else 0
 end
@@ -213,22 +378,10 @@ local function main(argv: { string }): number
 	elseif command == "key" and sub == "set" then
 		Machine.setKey()
 		return 0
-	elseif command == "plugin" and sub == "install" then
-		print(Plugin.install())
-		return 0
-	elseif command == "preview" and sub == "preflight" then
-		print(Embedded.preflight)
-		return 0
-	elseif command == "preview" and sub == "watch" then
-		Preview.watch(sessionFlag(args))
-		return 0
-	elseif command == "preview" and sub == "stop" then
-		local session = flag(args, "session")
-		assert(session, "usage: devflow preview stop --session <id or session.json>")
-		-- Cleanup must remain possible after its worktree/config has been removed.
-		local file = if fs.isFile(session) then Util.full(session) else Preview.resolve(Config.load(nil, flag(args, "config")), session)
-		Preview.stop(file)
-		return 0
+	end
+	local worked = work(command, args)
+	if worked then
+		return worked
 	end
 	local config = Config.load(nil, flag(args, "config"))
 	if command == "setup" then
@@ -267,19 +420,14 @@ local function main(argv: { string }): number
 	elseif command == "rojo" and sub == "restart" then
 		local messages = Rojo.restart(config, requireMirror(config).path)
 		print(if #messages == 0 then "All mirror Rojo servers already serve the mirror" else table.concat(messages, "\n"))
-	elseif command == "preview" and sub == "clean" then
-		Preview.clean(config)
-	elseif command == "preview" and sub == "start" then
-		local places = flag(args, "places")
-		local names = if places then places:split(",") else {}
-		if not places then
-			for _, place in config.places do
-				table.insert(names, place.name)
+	elseif command == "windows" then
+		for _, state in Window.all(config) do
+			if Util.ownedAlive(state.studio) then
+				print(`{state.place}: {state.branch} in {state.worktree}, file {Window.fileName(state)}`)
 			end
 		end
-		Preview.start(config, flag(args, "worktree"), names, flag(args, "studio"), tonumber(flag(args, "port")) or 34900)
-	elseif command == "preview" and sub == "status" then
-		Preview.status(config, Preview.resolve(config, sessionFlag(args)), pairsFlag(args, "studio-id"), pairsFlag(args, "snapshot"))
+	elseif command == "clean" then
+		Window.clean(config)
 	else
 		print(USAGE)
 		return 64

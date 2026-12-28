@@ -70,6 +70,16 @@ function Util.rawLines(text: string): { string }
 	return lines
 end
 
+-- A Luau long string literal that evaluates to exactly `text`.
+function Util.longString(text: string): string
+	local level = 0
+	while text:find("]" .. string.rep("=", level) .. "]", 1, true) or text:sub(-1 - level) == "]" .. string.rep("=", level) do
+		level += 1
+	end
+	local eq = string.rep("=", level)
+	return `[{eq}[\n{text}]{eq}]`
+end
+
 function Util.psQuote(value: string): string
 	return "'" .. value:gsub("'", "''") .. "'"
 end
@@ -153,6 +163,52 @@ function Util.ensureDir(path: string)
 	if not fs.isDir(path) then
 		fs.writeDir(path)
 	end
+end
+
+function Util.ensureDirs(path: string)
+	if not fs.isDir(path) then
+		local parent = path:match("^(.*)\\[^\\]+$")
+		if parent then
+			Util.ensureDirs(parent)
+		end
+		fs.writeDir(path)
+	end
+end
+
+-- `path` relative to `base`, using ".." where needed. Both are absolute.
+function Util.relative(base: string, path: string): string
+	local from, to = Util.full(base):split("\\"), Util.full(path):split("\\")
+	local shared = 0
+	while from[shared + 1] and to[shared + 1] and from[shared + 1]:lower() == to[shared + 1]:lower() do
+		shared += 1
+	end
+	return string.rep("..\\", #from - shared) .. table.concat(to, "\\", shared + 1)
+end
+
+function Util.fromBase64(text: string): buffer
+	local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local values = {}
+	for index = 1, 64 do
+		values[alphabet:byte(index)] = index - 1
+	end
+	text = text:gsub("[^%w+/]", "")
+	local size = #text * 3 // 4
+	local result = buffer.create(size)
+	local offset, bits, count = 0, 0, 0
+	for index = 1, #text do
+		bits = bits * 64 + values[text:byte(index)]
+		count += 6
+		if count >= 8 then
+			count -= 8
+			local divisor = 2 ^ count
+			if offset < size then
+				buffer.writeu8(result, offset, bits // divisor)
+			end
+			offset += 1
+			bits %= divisor
+		end
+	end
+	return result
 end
 
 function Util.sha256File(path: string): string

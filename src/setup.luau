@@ -2,18 +2,34 @@
 -- `devflow setup`: does every machine step an agent may do, idempotently, and ends
 -- with the exact steps only the user can do. Safe to rerun after each user step.
 local fs = require("@lune/fs")
+local process = require("@lune/process")
+local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local Baselines = require("./baselines")
 local Config = require("./config")
 local Git = require("./git")
 local Machine = require("./machine")
 local Mirrors = require("./mirrors")
-local Plugin = require("./plugin")
 local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
 local Util = require("./util")
 
 local Setup = {}
+
+-- devflow 0.2 and older patched Studio's Rojo plugin. Nothing needs that patch now.
+local function restoreRojoPlugin(directory: string): string?
+	local file = Util.join(process.env.LOCALAPPDATA or "", "Roblox", "Plugins", "RojoManagedPlugin.rbxm")
+	if not fs.isFile(file) then
+		return nil
+	end
+	local root = roblox.deserializeModel(fs.readFile(file))[1]
+	local plugin = root and root:FindFirstChild("Plugin")
+	if not plugin or not plugin:FindFirstChild("PreviewConnection") then
+		return nil
+	end
+	Util.run("rojo", { "plugin", "install" }, directory)
+	return "replaced devflow's old patched plugin with the standard one"
+end
 
 -- Tools pinned by the project's aftman/rokit manifests.
 local function pinnedTools(config: Config.Config): { string }
@@ -97,11 +113,16 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 		assert(result.ok, "dependency setup failed: " .. Util.trim(result.stderr):sub(-400))
 		return "installed"
 	end)
-	step("Rojo preview bridge", function()
-		if Plugin.installed(Rojo.version(config.root)) then
-			return "installed"
+	step("Rojo plugin", function()
+		return restoreRojoPlugin(config.root)
+	end)
+	step("Studio MCP server", function()
+		if not fs.isFile(Util.join(process.env.LOCALAPPDATA or "", "Roblox", "mcp.bat")) then
+			table.insert(user, "Studio MCP server: in Studio open Assistant > ... > Manage MCP Servers and turn on 'Enable Studio as MCP server'. "
+				.. "Turn on your AI client under Quick connect too, and restart the client.")
+			return nil
 		end
-		return Plugin.install(config.root)
+		return "installed"
 	end)
 
 	local mirrors = Mirrors.find(config)
@@ -171,9 +192,6 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 			.. "access permission legacy-asset -> manage only, no experience/IP restriction, no expiration. "
 			.. "Then run `devflow key set` (an agent may start it: it opens a prompt window for you), then rerun devflow setup.")
 	end
-	table.insert(user, "Studio MCP server, if your agent has no list_roblox_studios tool: in Studio open Assistant > ... > Manage MCP Servers, "
-		.. "turn on 'Enable Studio as MCP server', turn on your AI client under Quick connect, and restart the client.")
-
 	print("devflow setup for " .. config.name)
 	for _, line in done do
 		print("  done   " .. line)
@@ -184,9 +202,11 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 			print("  - " .. line)
 		end
 	end
-	print("Needs the user:")
-	for _, line in user do
-		print("  - " .. line)
+	if #user > 0 then
+		print("Needs the user:")
+		for _, line in user do
+			print("  - " .. line)
+		end
 	end
 	return if #agent > 0 then 1 else 0
 end

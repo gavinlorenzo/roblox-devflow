@@ -1,7 +1,7 @@
 --!strict
--- Keeps the place copies previews start from equal to each place's asset source
+-- Keeps the place copies that windows start from equal to each place's asset source
 -- (normally production), which supplies approved art, maps and Studio settings.
--- Code never comes from these files: a preview's Rojo sync replaces every mapped script.
+-- Code never comes from these files: the Rojo build replaces every mapped script.
 local DateTime = require("@lune/datetime")
 local fs = require("@lune/fs")
 local net = require("@lune/net")
@@ -51,7 +51,7 @@ local function install(file: string, body: string)
 	if fs.isFile(file) then
 		fs.copy(file, (file:gsub("%.rbxl$", ".previous.rbxl")), true)
 	end
-	-- Replace in one move so a preview never copies a half-written file.
+	-- Replace in one move so a window never copies a half-written file.
 	Util.writeAtomic(file, body)
 end
 
@@ -95,7 +95,7 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 		if not source then
 			table.insert(results, { place = name, status = "unmanaged", message = if fs.isFile(Util.join(directory, name .. ".rbxl"))
 				then `Baseline {name}: imported by hand (no assetSource)`
-				else `Baseline {name}: none; previews start from the Rojo build` })
+				else `Baseline {name}: none; windows contain what Rojo builds` })
 			continue
 		end
 		local file = Util.join(directory, name .. ".rbxl")

@@ -88,7 +88,7 @@ function Init.run()
 	for _, place in places do
 		print(`  {place.name}: {place.project}`)
 	end
-	print("Previews of these places start from what Rojo builds. If your map or art is only in the published place,")
+	print("devflow windows contain what Rojo builds. If your map or art is only in the published place,")
 	print("set that place's ID as assetSource (see the README). Next: devflow setup")
 end
 

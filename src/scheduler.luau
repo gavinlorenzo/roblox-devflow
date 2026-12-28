@@ -53,7 +53,7 @@ function Scheduler.install(config: Config.Config, mirror: string, minutes: numbe
 			.. `$triggers = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes {minutes})), (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME)); `
 			.. "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10); "
 			.. `Register-ScheduledTask -TaskName {Util.psQuote(Scheduler.taskName(config))} -Action $action -Trigger $triggers -Settings $settings `
-			.. `-Description {Util.psQuote("devflow: fast-forwards " .. config.name .. " mirrors and refreshes preview baselines")} -Force | Out-Null`
+			.. `-Description {Util.psQuote("devflow: fast-forwards " .. config.name .. " mirrors and refreshes place copies")} -Force | Out-Null`
 	)
 end
 
