@@ -149,6 +149,8 @@ The scheduled task runs `devflow update --config <machine copy>`. `devflow insta
 
 Run these from a worktree on a named branch. To open a window, the branch must contain the latest `origin/main`. Add `--places Lobby,Arena` to choose places. Your agent knows all of this when it has the [skill](skill/SKILL.md), which also explains how to write tests.
 
+Add `--with ben/crates` to `open`, `play` or `test` to run your worktree together with another developer's branch and the latest main, before anyone merges. Your unsaved changes are included, and nobody's files or branches change. If git cannot combine them, devflow lists the files that conflict.
+
 | Command | What it does |
 |---|---|
 | `devflow open` | Opens the worktree in Studio, or updates its open window. With `--for-user`, your agent leaves it open for you to test in, and devflow does not close it for being unused. |

@@ -9,6 +9,7 @@ local task = require("@lune/task")
 local Embedded = require("./embedded")
 local Baselines = require("./baselines")
 local Building = require("./building")
+local Combine = require("./combine")
 local Config = require("./config")
 local Git = require("./git")
 local InGame = require("./ingame")
@@ -28,7 +29,7 @@ local Unit = require("./unit")
 local Util = require("./util")
 local Window = require("./window")
 
-local VERSION = "0.4.1"
+local VERSION = "0.5.0"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees
@@ -39,7 +40,8 @@ Set up
   devflow skill install [--project]  Teach your coding agents devflow (--project: in this repository)
   devflow key set                  Store your Open Cloud key, encrypted for this Windows user
 
-Work on this worktree. Add --places A,B to choose places, or --worktree DIR
+Work on this worktree. Add --places A,B to choose places, or --worktree DIR.
+Add --with BRANCH[,BRANCH] to open, play or test it together with other developers' branches
   devflow open [--for-user]        Open it in Studio, or update its open window
                                    (--for-user: leave it open for the user to test in)
   devflow play [--seconds 10] [--keep]   Update, press Play, and report errors with a screenshot
@@ -132,6 +134,13 @@ local function closeIdle(config: Config.Config, except: string?)
 				return 0
 			end)
 		end
+		local open = {}
+		for _, state in Window.all(config) do
+			if Util.ownedAlive(state.studio) then
+				table.insert(open, state.worktree)
+			end
+		end
+		Combine.clean(config, open)
 	end)
 	if not ok then
 		print("WARNING: could not close unused windows: " .. Util.message(problem))
@@ -168,7 +177,17 @@ end
 local function work(command: string, args: Args): number?
 	local worktree = Window.defaultWorktree(flag(args, "worktree"))
 	local config = Config.load(worktree)
-	local options = { studio = flag(args, "studio"), discard = flag(args, "discard") ~= nil }
+	local builds = command == "open" or command == "play" or command == "test"
+	local with = flag(args, "with")
+	if with then
+		assert(with ~= "true", "--with needs a branch, such as --with ben/crates")
+		assert(command ~= "stage" and command ~= "capture", `devflow {command} works on one branch, so it cannot use --with`)
+		local branches = with:split(",")
+		worktree = if builds then Combine.prepare(config, worktree, branches) else Combine.path(config, worktree, branches)
+		assert(fs.isDir(worktree), `Nothing is open with {with}; run devflow play --keep --with {with}`)
+		config = Config.load(worktree)
+	end
+	local options = { combined = if with then "with " .. with else nil, studio = flag(args, "studio"), discard = flag(args, "discard") ~= nil }
 
 	local function ensure(client: Studio.Client, place: Config.Place): string
 		local started = os.clock()
@@ -198,7 +217,7 @@ local function work(command: string, args: Args): number?
 		return found[1]
 	end
 
-	if command == "open" or command == "play" or command == "test" then
+	if builds then
 		closeIdle(config, worktree)
 	end
 	if command == "open" then

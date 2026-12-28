@@ -382,7 +382,7 @@ end
 
 -- Opens the place for this worktree, or brings its open window up to date, and
 -- checks the result. The returned id addresses the window in Studio's MCP tools.
-function Window.ensure(client: Studio.Client, config: Config.Config, worktree: string, place: Config.Place, options: { studio: string?, discard: boolean }): (State, string, Outcome)
+function Window.ensure(client: Studio.Client, config: Config.Config, worktree: string, place: Config.Place, options: { studio: string?, discard: boolean, combined: string? }): (State, string, Outcome)
 	assert(not place.previewPlace or config.preview.universe, `devflow.json sets previewPlace for {place.name}, so it also needs preview.universe`)
 	checkWorktree(config, worktree)
 	local name = label(worktree, place.name)
@@ -391,7 +391,7 @@ function Window.ensure(client: Studio.Client, config: Config.Config, worktree: s
 	markUsed(directory)
 	local previous = readState(directory)
 	local running = previous ~= nil and Util.ownedAlive(previous.studio)
-	local branch = select(2, Git.try(worktree, { "branch", "--show-current" }))
+	local branch = options.combined or select(2, Git.try(worktree, { "branch", "--show-current" }))
 	assert(branch ~= "", "This worktree is not on a branch; create one first")
 	if not running then
 		Git.fetch(worktree)

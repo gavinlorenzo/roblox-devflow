@@ -133,6 +133,14 @@ The first comment chooses the place. `require` runs the project's real modules, 
 
 devflow refuses to close or reopen a window that has new objects you have not captured. It does not notice when you only move or change existing objects, so capture those before you continue. Use `--discard` only for work that nobody needs.
 
+## Check your work with someone else's branch
+
+When another developer or agent works on something that touches yours, run `devflow play --with their-branch`, or `devflow test --with their-branch`. devflow combines your worktree, including uncommitted changes, with their branch and the latest main in a separate folder, and opens that. Nobody's files or branches change. They must push first, unless their worktree is on this computer. Separate several branches with commas. Add the same `--with` to `run`, `click`, `buttons` and `close` to use that window.
+
+If the branches conflict, devflow lists the files. Agree with the other agent who merges.
+
+If the project uses huddle, coordinate with `huddle status` and `huddle tell`. Before you edit a model or map file, run `huddle claim "<file>"`, because git cannot merge those files.
+
 ## Publish to staging
 
 `devflow stage` publishes this commit to the places under `staging` in `devflow.json`. It requires a clean worktree, a pushed commit, and a full `devflow test` that passed on that commit. Try `devflow stage --dry-run` first, and publish only when the user asks for it. devflow has no command for the live game.
