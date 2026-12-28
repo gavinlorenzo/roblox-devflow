@@ -28,7 +28,7 @@ local Unit = require("./unit")
 local Util = require("./util")
 local Window = require("./window")
 
-local VERSION = "0.4.0"
+local VERSION = "0.4.1"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees
@@ -40,7 +40,8 @@ Set up
   devflow key set                  Store your Open Cloud key, encrypted for this Windows user
 
 Work on this worktree. Add --places A,B to choose places, or --worktree DIR
-  devflow open                     Open it in Studio, or update its open window
+  devflow open [--for-user]        Open it in Studio, or update its open window
+                                   (--for-user: leave it open for the user to test in)
   devflow play [--seconds 10] [--keep]   Update, press Play, and report errors with a screenshot
       [--setup a,b=1]              Bring the game to a situation from setups.luau first
       [--players 2]                Play with several players, each in their own window
@@ -119,6 +120,24 @@ local function withStudio(action: (client: Studio.Client) -> number): number
 	return result
 end
 
+-- Closes windows that nobody uses any more. A problem here never stops the real command.
+local function closeIdle(config: Config.Config, except: string?)
+	local ok, problem = pcall(function()
+		local idle = Window.idle(config, except)
+		if #idle > 0 then
+			withStudio(function(client): number
+				for _, state in idle do
+					Window.closeIdle(client, state)
+				end
+				return 0
+			end)
+		end
+	end)
+	if not ok then
+		print("WARNING: could not close unused windows: " .. Util.message(problem))
+	end
+end
+
 -- Works on every place at the same time, and adds up what the action returns.
 local function together<T>(items: { T }, action: (client: Studio.Client, item: T) -> number): number
 	local total, running = 0, #items
@@ -154,6 +173,9 @@ local function work(command: string, args: Args): number?
 	local function ensure(client: Studio.Client, place: Config.Place): string
 		local started = os.clock()
 		local state, id, outcome = Window.ensure(client, config, worktree, place, options)
+		if flag(args, "for-user") then
+			Window.leaveForUser(state)
+		end
 		print(`{place.name}: {outcome} in {string.format("%.0f", os.clock() - started)} s, {state.branch} @ {state.sourceSha:sub(1, 8)}, studio_id {id}`)
 		return id
 	end
@@ -176,6 +198,9 @@ local function work(command: string, args: Args): number?
 		return found[1]
 	end
 
+	if command == "open" or command == "play" or command == "test" then
+		closeIdle(config, worktree)
+	end
 	if command == "open" then
 		return together(chosenPlaces(config, args), function(client, place)
 			ensure(client, place)
@@ -490,6 +515,7 @@ local function main(argv: { string }): number
 	elseif command == "check" then
 		return check(config)
 	elseif command == "update" then
+		closeIdle(config)
 		update(config, flag(args, "restart-rojo") ~= nil)
 	elseif command == "install" then
 		local mirror = requireMirror(config)
@@ -524,7 +550,7 @@ local function main(argv: { string }): number
 	elseif command == "windows" then
 		for _, state in Window.all(config) do
 			if Util.ownedAlive(state.studio) then
-				print(`{state.place}: {state.branch} in {state.worktree}, file {Window.fileName(state)}`)
+				print(`{state.place}: {state.branch} in {state.worktree}, file {Window.fileName(state)}{if Window.isForUser(state) then ", left open for the user" else ""}`)
 			end
 		end
 	elseif command == "clean" then

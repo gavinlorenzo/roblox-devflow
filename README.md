@@ -151,14 +151,14 @@ Run these from a worktree on a named branch. To open a window, the branch must c
 
 | Command | What it does |
 |---|---|
-| `devflow open` | Opens the worktree in Studio, or updates its open window. |
+| `devflow open` | Opens the worktree in Studio, or updates its open window. With `--for-user`, your agent leaves it open for you to test in, and devflow does not close it for being unused. |
 | `devflow play` | Updates the window, presses Play for 10 seconds, and reports script errors, logs and a screenshot. Exit code 1 means there were errors. `--seconds` changes the time, and `--keep` leaves the game running. `--setup coins=5000` brings the game to a situation from `setups.luau` first, and `--players 2` starts several players. |
 | `devflow run <server\|client> <code>` | Runs Luau, or a `.luau` file, inside the running playtest and prints the result. The code shares the game's own modules. |
 | `devflow buttons` / `devflow click <name>` | Lists the buttons on screen in the playtest, or clicks one by its name, text or path. |
 | `devflow test [name]` | Runs the tests. `*.test.luau` files play the game, each with a new save unless they are marked `shared`. `*.unit.luau` files test logic without Studio, and `--unit` runs only those. |
 | `devflow shots [name]` | Takes a picture from each camera in `devflow.json`. |
 | `devflow capture <path> <file.rbxm>` | Saves an object from the window into the worktree, and tells you how to add it to your Rojo project. |
-| `devflow close` | Closes the worktree's windows without saving. |
+| `devflow close` | Closes the worktree's windows without saving. devflow also closes forgotten windows: those that no devflow command has used for three hours, and those whose worktree is gone. It keeps windows with new objects you have not captured. |
 | `devflow windows` | Lists every open devflow window. |
 | `devflow stage` | Publishes this commit to staging. It must be pushed, and all tests must have passed on it. `--dry-run` builds the places and publishes nothing. |
 | `devflow clean` | Deletes leftover place copies of closed windows. |

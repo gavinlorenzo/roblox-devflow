@@ -37,6 +37,8 @@ export type Outcome = "opened" | "reopened" | "updated" | "unchanged"
 type Script = { path: { string }, class: string, source: string, hash: string, runContext: string? }
 type Assembled = { model: any, scripts: { [string]: Script }, removed: { string }, inputs: string }
 
+local IDLE_SECONDS = 3 * 60 * 60
+
 local function windowsDir(config: Config.Config): string
 	local directory = Util.join(Machine.project(config.name), "windows")
 	Util.ensureDir(directory)
@@ -262,6 +264,60 @@ function Window.assertNoBuilding(client: Studio.Client, state: State)
 	end
 end
 
+local function usedFile(directory: string): string
+	return Util.join(directory, "used.txt")
+end
+
+local function markUsed(directory: string)
+	fs.writeFile(usedFile(directory), tostring(os.time()))
+end
+
+-- Leaves a window open for the user to test in. It stays until someone closes it, or
+-- until the next devflow command that uses it.
+function Window.leaveForUser(state: State)
+	fs.writeFile(usedFile(state.directory), "user")
+end
+
+function Window.isForUser(state: State): boolean
+	local file = usedFile(state.directory)
+	return fs.isFile(file) and fs.readFile(file) == "user"
+end
+
+-- Open windows that nobody needs: their worktree is gone, or no devflow command has
+-- used them for three hours and they were not left for the user. `except` is a worktree whose windows are about to be used.
+function Window.idle(config: Config.Config, except: string?): { State }
+	local idle = {}
+	for _, state in Window.all(config) do
+		if (except and Util.samePath(state.worktree, except)) or not Util.ownedAlive(state.studio) then
+			continue
+		end
+		local file = usedFile(state.directory)
+		if not fs.isFile(file) then
+			markUsed(state.directory)
+		end
+		local used = tonumber(fs.readFile(file))
+		if not fs.isDir(state.worktree) or (used and os.time() - used > IDLE_SECONDS) then
+			table.insert(idle, state)
+		end
+	end
+	return idle
+end
+
+-- Closes a window from Window.idle, unless it has or may have building work.
+function Window.closeIdle(client: Studio.Client, state: State)
+	local id = Studio.find(client, Window.fileName(state))
+	local ok, problem = pcall(function()
+		assert(id, "Studio does not answer")
+		Window.assertNoBuilding(client, state)
+	end)
+	if ok then
+		Window.close(client, state)
+		print(`Closed the unused {state.place} window of {state.worktree}`)
+	else
+		print(`Left the unused {state.place} window of {state.worktree} open: {Util.message(problem)}`)
+	end
+end
+
 -- The open window for a worktree and place, without changing it.
 function Window.current(client: Studio.Client, config: Config.Config, worktree: string, place: Config.Place): (State, string)
 	local state = readState(Util.join(windowsDir(config), label(worktree, place.name)))
@@ -269,6 +325,7 @@ function Window.current(client: Studio.Client, config: Config.Config, worktree: 
 	if not state or not id then
 		error(`{place.name} is not open for this worktree; run devflow open --places {place.name}`, 0)
 	end
+	markUsed(state.directory)
 	return state, id
 end
 
@@ -331,6 +388,7 @@ function Window.ensure(client: Studio.Client, config: Config.Config, worktree: s
 	local name = label(worktree, place.name)
 	local directory = Util.join(windowsDir(config), name)
 	Util.ensureDir(directory)
+	markUsed(directory)
 	local previous = readState(directory)
 	local running = previous ~= nil and Util.ownedAlive(previous.studio)
 	local branch = select(2, Git.try(worktree, { "branch", "--show-current" }))

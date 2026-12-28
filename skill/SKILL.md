@@ -139,7 +139,16 @@ devflow refuses to close or reopen a window that has new objects you have not ca
 
 ## Finish
 
-Run `devflow close`. If the project keeps its own release or preview instructions, follow those where they differ.
+Decide whether the user will want to try your work in Studio.
+
+- **They will**, because you changed something they can see or play, or they asked to test it: run `devflow open --for-user --places Lobby` as your last devflow command, for the places they need. It leaves the window open with your latest code. Tell the user which window it is and what to try. Do not make them ask you to reopen Studio.
+- **They will not**, or the work is finished and accepted: run `devflow close`. Also run it before you remove a worktree. Each window uses several GB of memory.
+
+Run `devflow windows` before you finish, and close any others that you opened and nobody needs. Leave the windows of other agents and the user alone.
+
+devflow closes forgotten windows itself: those that no devflow command has used for three hours, and those whose worktree is gone. A window left with `--for-user` stays open until you use or close it. Windows with new objects you have not captured also stay open, but devflow cannot see edits to existing objects, so capture those first.
+
+If the project keeps its own release or preview instructions, follow those where they differ.
 
 ## When something goes wrong
 
