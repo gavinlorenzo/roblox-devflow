@@ -93,13 +93,15 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 		local name = place.name
 		local source = place.assetSource
 		if not source then
-			table.insert(results, { place = name, status = "unmanaged", message = `Baseline {name}: no assetSource configured; copies are managed by hand` })
+			table.insert(results, { place = name, status = "unmanaged", message = if fs.isFile(Util.join(directory, name .. ".rbxl"))
+				then `Baseline {name}: imported by hand (no assetSource)`
+				else `Baseline {name}: none; previews start from the Rojo build` })
 			continue
 		end
 		local file = Util.join(directory, name .. ".rbxl")
 		local ok, latest = pcall(published, source)
 		if not ok then
-			table.insert(results, { place = name, status = "unknown", message = `Baseline {name}: publish time unavailable ({latest})` })
+			table.insert(results, { place = name, status = "unknown", message = `Baseline {name}: publish time unavailable ({Util.message(latest)})` })
 			continue
 		end
 		local entry = manifest[name]
@@ -128,7 +130,7 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 			changed = true
 			table.insert(results, { place = name, status = "refreshed", message = `Baseline {name}: refreshed from place {source} published {stamp(latest)}` })
 		else
-			table.insert(results, { place = name, status = "failed", message = `Baseline {name}: refresh failed: {problem}` })
+			table.insert(results, { place = name, status = "failed", message = `Baseline {name}: refresh failed: {Util.message(problem)}` })
 		end
 	end
 	if changed then
@@ -160,6 +162,9 @@ function Baselines.import(config: Config.Config, placeName: string, path: string
 		Method = "import",
 	}
 	Util.writeJson(manifestFile, manifest)
+	if not place.assetSource then
+		return `Imported {path} as the {place.name} baseline.`
+	end
 	local version = if ok then ` as of the publish at {stamp(latest :: number)}` else " (publish time unavailable; recorded as now)"
 	return `Imported {path} as the {place.name} baseline{version}. A later publish marks it stale again.`
 end

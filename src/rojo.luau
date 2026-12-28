@@ -6,8 +6,8 @@ local Util = require("./util")
 
 local Rojo = {}
 
--- Version whose plugin layout the preview bridge patch is written against.
-Rojo.REQUIRED_VERSION = "7.7.0"
+-- Versions whose Studio plugin the preview bridge patch has been checked against.
+Rojo.SUPPORTED = { "7.7.0", "7.7.1", "7.8.0", "7.8.1" }
 
 export type Source = "not running" | "mirror" | "another checkout" | "unverified (relative path)"
 -- `pid` is nil when nothing listens on the port.
@@ -21,6 +21,8 @@ function Rojo.absolutize(node: any, base: string)
 	for key, value in node do
 		if key == "$path" and type(value) == "string" then
 			node[key] = Util.full(value, base)
+		elseif key == "$path" and type(value) == "table" and type(value.optional) == "string" then
+			value.optional = Util.full(value.optional, base)
 		elseif type(key) ~= "string" or key:sub(1, 1) ~= "$" then
 			Rojo.absolutize(value, base)
 		end
@@ -36,6 +38,8 @@ function Rojo.fileRoots(node: any, into: { string }?): { string }
 	for key, value in node do
 		if key == "$path" and type(value) == "string" then
 			table.insert(roots, value)
+		elseif key == "$path" and type(value) == "table" and type(value.optional) == "string" then
+			table.insert(roots, value.optional)
 		elseif type(key) ~= "string" or key:sub(1, 1) ~= "$" then
 			Rojo.fileRoots(value, roots)
 		end
@@ -69,8 +73,17 @@ function Rojo.optOuts(tree: any, services: { string }): { { string } }
 	return found
 end
 
-function Rojo.version(): string
-	return (Util.run("rojo", { "--version" }):gsub("^Rojo%s+", ""))
+-- The Rojo version that `directory` pins; throws if devflow does not support it.
+function Rojo.version(directory: string?): string
+	local ok, output = pcall(Util.run, "rojo", { "--version" }, directory)
+	if not ok then
+		error("Rojo is not available here; add it to the project with: rokit add rojo-rbx/rojo", 0)
+	end
+	local version = (output :: string):gsub("^Rojo%s+", "")
+	if not table.find(Rojo.SUPPORTED, version) then
+		error(`Rojo {version} is not supported; pin one of {table.concat(Rojo.SUPPORTED, ", ")} in the project's rokit.toml or aftman.toml`, 0)
+	end
+	return version
 end
 
 function Rojo.serverStatus(config: Config.Config, mirror: string?): { ServerStatus }

@@ -36,6 +36,12 @@ assert(bridge.confirm({},patch,server)=='Accept', 'Edit patch token did not appr
 assert(attributes.DevflowReviewedSession==session)
 local unexpected=table.clone(server); unexpected.projectName='Another project'
 assert(bridge.confirm({},patch,unexpected)=='Abort', 'Unexpected project accepted')
+edit=true
+attributes.DevflowReviewedSession=nil
+attributes.DevflowBase='build'
+assert(bridge.confirm({},{added={{}},updated={},removed={}},server)=='Accept', 'A preview built from the worktree asked for a review')
+edit=false
+assert(bridge.confirm({},patch,server)=='Abort', 'A built preview accepted a sync during Play')
 studio=false
 assert(bridge.confirm({},patch,server)==nil, 'Published/ordinary plugin behavior overridden')
 print('Studio preview: Play snapshot, Edit approval, destination and Studio guards pass')

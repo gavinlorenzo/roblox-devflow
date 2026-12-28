@@ -19,7 +19,8 @@ local Preview = {}
 
 export type Window = {
 	Place: string,
-	PlaceId: number,
+	PlaceId: number, -- 0 when the place has no preview identity
+	Base: "baseline" | "build", -- what the local copy was made from
 	Port: number?,
 	ProjectName: string,
 	Project: string,
@@ -215,12 +216,76 @@ function Preview.refresh(session: Session)
 	end
 end
 
+-- Deletes a finished session's place copies, which are most of its size, and any
+-- project file in the worktree. Logs stay. A copy that was saved in Studio is kept.
+local function tidy(session: Session)
+	for _, window in session.Windows do
+		local files = { window.Expected }
+		if window.LocalFile and fs.isFile(window.LocalFile) and Util.sha256File(window.LocalFile) == window.OriginalHash then
+			table.insert(files, window.LocalFile)
+			table.insert(files, window.LocalFile .. ".lock")
+		end
+		if window.Project:match("\\devflow%-[^\\]+$") then
+			table.insert(files, window.Project)
+		end
+		for _, file in files do
+			if fs.isFile(file) then
+				pcall(fs.removeFile, file)
+			end
+		end
+	end
+end
+
+-- Tidies every session with no running process, including ones cut off by a restart.
+function Preview.clean(config: Config.Config)
+	local root = Preview.sessionsDir(config)
+	local tidied, running, kept = 0, 0, {}
+	for _, id in fs.readDir(root) do
+		local file = Util.join(root, id, "session.json")
+		if not fs.isFile(file) then
+			continue
+		end
+		local session: Session = Util.readJson(file)
+		local records = {}
+		if session.Watcher then
+			table.insert(records, session.Watcher)
+		end
+		for _, window in session.Windows do
+			for _, record in { window.Studio, window.Rojo, window.RojoLauncher } :: { any } do
+				table.insert(records, record)
+			end
+		end
+		local live = false
+		for _, alive in Util.ownedAliveMany(records) do
+			live = live or alive
+		end
+		if live then
+			running += 1
+			continue
+		end
+		tidy(session)
+		if session.Phase ~= "stopped" and session.Phase ~= "launch-failed" then
+			session.Phase = "stopped"
+			Util.writeJson(file, session)
+		end
+		tidied += 1
+		for _, window in session.Windows do
+			if window.LocalFile and fs.isFile(window.LocalFile) then
+				table.insert(kept, window.LocalFile)
+			end
+		end
+	end
+	print(`Removed the place copies of {tidied} finished sessions; {running} still running. Logs are in {root}`)
+	for _, file in kept do
+		print("Kept, because it was saved in Studio or is still open: " .. file)
+	end
+end
+
 function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: { string }, studioArg: string?, firstPort: number)
 	local worktree = Git.toplevel(worktreeArg or process.cwd)
 	assert(worktree, "Run from, or pass --worktree, a task worktree")
 	local origin = Git.origin(worktree)
-	assert(origin and table.find(config.repository.origins, origin), `Unexpected origin {origin}; devflow.json lists the accepted remotes`)
-	assert(config.preview.universe, "devflow.json needs preview.universe to start previews")
+	assert(Config.acceptsOrigin(config, origin), `Unexpected origin {origin}; devflow.json lists the accepted remotes`)
 	local ref = Config.mainRef(config)
 	-- A remote-tracking ref can be days old; always compare with the shared branch.
 	if not Git.fetch(worktree) then
@@ -243,7 +308,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 	local places = {}
 	for _, name in placeNames do
 		local place = Config.place(config, name)
-		assert(place.previewPlace, `devflow.json place {place.name} needs previewPlace`)
+		assert(not place.previewPlace or config.preview.universe, `devflow.json sets previewPlace for {place.name}, so it also needs preview.universe`)
 		table.insert(places, place)
 	end
 	local stale = {}
@@ -252,20 +317,16 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		table.insert(names, place.name)
 	end
 	for _, status in Baselines.sync(config, true, names) do
-		if status.status ~= "current" and status.status ~= "refreshed" then
+		if status.status == "stale" or status.status == "unknown" or status.status == "failed" then
 			print("WARNING: " .. status.message)
 			table.insert(stale, status.place)
 		end
 	end
 	for _, place in places do
-		assert(fs.isFile(Baselines.file(config, place.name)), `No baseline for {place.name}; run devflow key set, then devflow baselines --refresh`)
+		assert(not place.assetSource or fs.isFile(Baselines.file(config, place.name)), `No baseline for {place.name}; run devflow key set, then devflow baselines --refresh`)
 	end
 	local studio = studioArg or studioExecutable()
-	local version = Rojo.version()
-	assert(version == Rojo.REQUIRED_VERSION, `Previews need Rojo {Rojo.REQUIRED_VERSION}; found {version}`)
-	if not Plugin.installed() then
-		print("WARNING: the Rojo plugin lacks the devflow bridge; run devflow plugin install, then start again")
-	end
+	assert(Plugin.installed(Rojo.version(worktree)), "Studio's Rojo plugin does not have this version of the devflow bridge; run devflow plugin install, then start again")
 	local id = Util.newId()
 	local directory = Util.join(Preview.sessionsDir(config), id)
 	Util.ensureDir(directory)
@@ -299,9 +360,12 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			Rojo.absolutize(project.tree, (Util.full(projectFile):match("^(.*)\\[^\\]+$")) :: string)
 			local projectName = `{label}-{place.name}-{id:sub(1, 8)}`
 			project.name = projectName
-			project.gameId = config.preview.universe
+			project.gameId = if place.previewPlace then config.preview.universe else nil
 			project.placeId = place.previewPlace
 			project.servePort = nil
+			-- These name the real places; Rojo would refuse to sync to the preview.
+			project.servePlaceIds = nil
+			project.blockedPlaceIds = nil
 			project.tree.ServerStorage = project.tree.ServerStorage or { ["$className"] = "ServerStorage" }
 			local control = Util.join(directory, place.name .. "-close.model.json")
 			fs.writeFile(control, serde.encode("json", { ClassName = "BoolValue", Properties = { Value = false } }))
@@ -311,6 +375,11 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			project.tree.ServerStorage.__DevflowSource = { ["$path"] = manifestFile }
 			project.tree.ServerStorage.__DevflowVerify = { ["$path"] = verifierFile }
 			local generated = Util.join(directory, place.name .. ".project.json")
+			if project.globIgnorePaths or project.syncRules then
+				-- Rojo matches these patterns relative to the project file's folder.
+				generated = Util.full(`{projectFile}\\..\\devflow-{place.name}-{id:sub(1, 8)}.project.json`)
+				Git.exclude(worktree, "devflow-*.project.json")
+			end
 			fs.writeFile(generated, serde.encode("json", project, true))
 			local roots = Rojo.fileRoots(project.tree)
 			local filtered = {}
@@ -321,7 +390,8 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			end
 			local window: Window = {
 				Place = place.name,
-				PlaceId = place.previewPlace :: number,
+				PlaceId = place.previewPlace or 0,
+				Base = if fs.isFile(Baselines.file(config, place.name)) then "baseline" else "build",
 				ProjectName = projectName,
 				Project = generated,
 				Control = control,
@@ -353,7 +423,11 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			assert(window.Port, `{place.name} Rojo failed to start; see logs in {directory}`)
 			Util.writeJson(sessionFile, session)
 			local localFile = Util.join(directory, projectName .. ".rbxl")
-			fs.copy(Baselines.file(config, place.name), localFile)
+			if window.Base == "baseline" then
+				fs.copy(Baselines.file(config, place.name), localFile)
+			else
+				Util.run("rojo", { "build", generated, "-o", localFile }, worktree)
+			end
 			window.LocalFile = localFile
 			window.OriginalHash = Util.sha256File(localFile)
 			Util.writeJson(sessionFile, session)
@@ -362,7 +436,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 		for _, window in session.Windows do
 			local boot = Util.join(directory, window.Place .. "-boot.luau")
 			fs.writeFile(boot, fillTemplate(Embedded.boot, {
-				UNIVERSE = tostring(config.preview.universe),
+				UNIVERSE = tostring(config.preview.universe or 0),
 				PLACE = tostring(window.PlaceId),
 				SESSION = id,
 				SOURCE_SHA = session.SourceSha,
@@ -371,6 +445,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 				BRANCH = branch,
 				BASE_SHA = baseSha,
 				PROJECT = window.ProjectName,
+				BASE = window.Base,
 				PORT = tostring(window.Port),
 				GAME_ATTRIBUTE = config.preview.gameSessionAttribute or "",
 			}))
@@ -398,6 +473,7 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 			pcall(stopRojo, window)
 		end
 		pcall(Util.killOwned, session.Watcher)
+		tidy(session)
 		session.Phase = "launch-failed"
 		Util.writeJson(sessionFile, session)
 		error(problem, 0)
@@ -406,9 +482,14 @@ function Preview.start(config: Config.Config, worktreeArg: string?, placeNames: 
 	for _, window in session.Windows do
 		print(`{window.Place}: {window.ProjectName}.rbxl -> 127.0.0.1:{window.Port}`)
 	end
-	print("Next: match the window name via the Studio connector, review and approve its initial patch")
-	print("(Workspace DevflowPatch -> set DevflowApprove to its Token), then run `devflow preview preflight`'s")
-	print("script in that Edit model before every Play. Edit changes autosync; Play is a frozen snapshot.")
+	for _, window in session.Windows do
+		if window.Base == "baseline" then
+			print(`Next for {window.Place}: find its window with the Studio MCP server, review workspace.DevflowPatch, then set workspace.DevflowApprove to its Token.`)
+		else
+			print(`Next for {window.Place}: wait for the green SYNCED label. The copy was built from this worktree, so there is nothing to approve.`)
+		end
+	end
+	print("Before every Play, run the script from `devflow preview preflight` in Edit. Edits sync in Edit mode; Play runs a frozen snapshot.")
 end
 
 -- Poll at a bounded cadence; closed Studios retire their own server trees after
@@ -447,6 +528,7 @@ function Preview.watch(sessionFile: string)
 		return serde.hash("sha256", table.concat(parts, "\n"))
 	end
 	local last: string? = nil
+	local lastProblem: string? = nil
 	while true do
 		local records = {}
 		for _, window in session.Windows do
@@ -484,6 +566,7 @@ function Preview.watch(sessionFile: string)
 			for _, running in stillAlive do
 				if running then latest.Phase = "watcher-stopped" end
 			end
+			if latest.Phase == "stopped" then tidy(latest) end
 			Util.writeJson(sessionFile, latest)
 			return
 		end
@@ -501,7 +584,13 @@ function Preview.watch(sessionFile: string)
 			end)
 			if not ok then
 				for _, window in active do Manifest.invalidate(window.Manifest) end
-				print("WARNING: " .. tostring(problem))
+				local message = Util.message(problem)
+				if message ~= lastProblem then
+					print("WARNING: " .. message)
+				end
+				lastProblem = message
+			else
+				lastProblem = nil
 			end
 		end
 		Util.wait(5)
@@ -525,7 +614,7 @@ function Preview.status(config: Config.Config, sessionFile: string, studioIds: {
 	for _, window in session.Windows do
 		local manifest = Manifest.read(window.Manifest)
 		local restart = if snapshots[window.Place] then tostring(not manifest.Ready or snapshots[window.Place] ~= manifest.Digest) else "-"
-		local unchanged = if window.LocalFile then tostring(Util.sha256File(window.LocalFile) == window.OriginalHash) else "-"
+		local unchanged = if window.LocalFile and fs.isFile(window.LocalFile) then tostring(Util.sha256File(window.LocalFile) == window.OriginalHash) else "-"
 		print(`{window.Place}: port {window.Port} studio {tostring(Util.ownedAlive(window.Studio))} rojo {tostring(Util.ownedAlive(window.Rojo))} `
 			.. `watcher {tostring(watcher)} build-ready {tostring(manifest.Ready == true)} digest {tostring(manifest.Digest or "-"):sub(1, 12)} `
 			.. `restart-required {restart} file-unsaved {unchanged} studio-id {window.StudioId or "-"}`)
@@ -546,7 +635,7 @@ function Preview.stop(sessionFile: string)
 		fs.writeFile(window.Control, serde.encode("json", { ClassName = "BoolValue", Properties = { Value = true } }))
 	end
 	Util.killOwned(session.Watcher)
-	local deadline = os.clock() + 30
+	local deadline = os.clock() + 15
 	local alive = true
 	while alive and os.clock() < deadline do
 		alive = false
@@ -560,15 +649,19 @@ function Preview.stop(sessionFile: string)
 		end
 	end
 	if alive then
-		error("A preview did not receive its close signal. Reconnect its Rojo port and retry, or stop Play "
-			.. "via its verified Studio id and close it without saving. Other sessions were not touched.", 0)
+		-- The close signal travels through Rojo, so a window that never synced cannot get it.
+		-- These are throwaway copies in Studio processes this session started; end only those.
+		for _, window in session.Windows do
+			Util.killOwned(window.Studio)
+		end
 	end
 	for _, window in session.Windows do
 		stopRojo(window)
-		if window.LocalFile and Util.sha256File(window.LocalFile) ~= window.OriginalHash then
+		if window.LocalFile and fs.isFile(window.LocalFile) and Util.sha256File(window.LocalFile) ~= window.OriginalHash then
 			error(`Preview file was saved: {window.LocalFile}. The baseline itself was not changed.`, 0)
 		end
 	end
+	tidy(session)
 	session.Phase = "stopped"
 	Util.writeJson(sessionFile, session)
 	print("Session stopped without saving. Logs kept in " .. session.Directory)

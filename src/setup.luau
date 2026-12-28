@@ -56,9 +56,17 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 		end
 	end
 
+	step("Roblox Studio", function()
+		local found = Util.ps("if (Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Roblox/Versions/*/RobloxStudioBeta.exe') -ErrorAction SilentlyContinue) { 'yes' }")
+		if found == "" then
+			table.insert(user, "Roblox Studio: install it from https://create.roblox.com, open it once and sign in.")
+			return nil
+		end
+		return "installed"
+	end)
 	step("Origin", function()
 		local origin = Git.origin(config.root)
-		assert(origin and table.find(config.repository.origins, origin), `origin is {origin or "unset"}; clone one of {table.concat(config.repository.origins, ", ")}`)
+		assert(Config.acceptsOrigin(config, origin), `origin is {origin or "unset"}; clone one of {table.concat(config.repository.origins, ", ")}`)
 		return "ok"
 	end)
 	step("Project tools", function()
@@ -67,9 +75,10 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 		for _, tool in tools do
 			Util.exec("rokit", { "trust", tool }, config.root)
 		end
-		Util.run("rokit", { "install" }, config.root)
-		local version = Rojo.version()
-		assert(version == Rojo.REQUIRED_VERSION, `Rojo {version}; devflow needs {Rojo.REQUIRED_VERSION}`)
+		if #tools > 0 then
+			Util.run("rokit", { "install" }, config.root)
+		end
+		local version = Rojo.version(config.root)
 		return `trusted and installed {#tools} pinned tools (Rojo {version})`
 	end)
 	step("Dependencies", function()
@@ -89,10 +98,10 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 		return "installed"
 	end)
 	step("Rojo preview bridge", function()
-		if Plugin.installed() then
+		if Plugin.installed(Rojo.version(config.root)) then
 			return "installed"
 		end
-		return Plugin.install()
+		return Plugin.install(config.root)
 	end)
 
 	local mirrors = Mirrors.find(config)
@@ -101,25 +110,26 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 	for _, place in config.places do
 		servesRojo = servesRojo or place.servePort ~= nil
 	end
-	if not serving and servesRojo then
+	local serveBranch = config.repository.serveBranch
+	if not serving and servesRojo and serveBranch then
 		local root = mirrorRoot
 		if root then
-			step("Mirror " .. config.repository.serveBranch, function()
+			step("Mirror " .. serveBranch, function()
 				local target = Util.full(root)
 				Git.fetch(config.root)
-				local ok = Git.try(config.root, { "show-ref", "--verify", "--quiet", "refs/heads/" .. config.repository.serveBranch })
+				local ok = Git.try(config.root, { "show-ref", "--verify", "--quiet", "refs/heads/" .. serveBranch })
 				local args = if ok
-					then { "worktree", "add", target, config.repository.serveBranch }
-					else { "worktree", "add", "-b", config.repository.serveBranch, target, Config.mainRef(config) }
+					then { "worktree", "add", target, serveBranch }
+					else { "worktree", "add", "-b", serveBranch, target, Config.mainRef(config) }
 				Git.run(config.root, args)
 				if config.dependencies.setup then
 					Util.execArgv(config.dependencies.setup, target)
 				end
-				serving = { path = target, branch = config.repository.serveBranch }
+				serving = { path = target, branch = serveBranch }
 				return "created " .. target
 			end)
 		else
-			table.insert(agent, `Mirror {config.repository.serveBranch}: none on this machine. If this machine should serve the `
+			table.insert(agent, `Mirror {serveBranch}: none on this machine. If this machine should serve the `
 				.. `long-running Rojo ports, rerun: devflow setup --mirror <directory outside the repository>`)
 		end
 	end
@@ -130,15 +140,22 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 			return if #messages == 0 then "already serving the mirror" else table.concat(messages, "; ")
 		end)
 		step("Scheduled update", function()
-			if Scheduler.state(config) then
+			local status = Scheduler.status(config, mirror.path)
+			if status.kind == "ok" then
 				return "installed"
 			end
 			Scheduler.install(config, mirror.path, 5)
-			return `installed '{Scheduler.taskName(config)}'`
+			return if status.kind == "broken" then `reinstalled, because {status.reason}` else `installed '{Scheduler.taskName(config)}'`
 		end)
 	end
 
-	if Machine.getKey() then
+	local needsKey = false
+	for _, place in config.places do
+		needsKey = needsKey or place.assetSource ~= nil
+	end
+	if not needsKey then
+		table.insert(done, "Preview baselines: none needed (no place sets assetSource)")
+	elseif Machine.getKey() then
 		step("Preview baselines", function()
 			local lines = {}
 			for _, status in Baselines.sync(config, true) do
@@ -154,8 +171,8 @@ function Setup.run(config: Config.Config, mirrorRoot: string?): number
 			.. "access permission legacy-asset -> manage only, no experience/IP restriction, no expiration. "
 			.. "Then run `devflow key set` (an agent may start it: it opens a prompt window for you), then rerun devflow setup.")
 	end
-	table.insert(user, "Studio MCP connector: if your agent has no Roblox Studio tools (list_roblox_studios), install the "
-		.. "Roblox Studio MCP server in Studio and your agent client. Restart open Studio windows after a plugin update.")
+	table.insert(user, "Studio MCP server, if your agent has no list_roblox_studios tool: in Studio open Assistant > ... > Manage MCP Servers, "
+		.. "turn on 'Enable Studio as MCP server', turn on your AI client under Quick connect, and restart the client.")
 
 	print("devflow setup for " .. config.name)
 	for _, line in done do

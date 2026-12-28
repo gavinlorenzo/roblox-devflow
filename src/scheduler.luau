@@ -8,15 +8,35 @@ local Util = require("./util")
 
 local Scheduler = {}
 
+-- Task Scheduler results for "running now", "has not run yet" and "stopped by the user".
+local NOT_FAILURES = { 0x41301, 0x41303, 0x41306 }
+
 function Scheduler.taskName(config: Config.Config): string
 	return "devflow " .. config.name
 end
 
-function Scheduler.state(config: Config.Config): string?
-	local state = Util.ps(
-		"$t = Get-ScheduledTask -TaskName " .. Util.psQuote(Scheduler.taskName(config)) .. " -ErrorAction SilentlyContinue; if ($t) { [string]$t.State }"
+export type Status = { kind: "missing" } | { kind: "ok", state: string } | { kind: "broken", reason: string }
+
+-- Task Scheduler still shows "Ready" for a task that cannot start, so this also
+-- checks the folder the task runs in and the result of its last run.
+function Scheduler.status(config: Config.Config, mirror: string?): Status
+	local task = Util.psJson(
+		"$t = Get-ScheduledTask -TaskName " .. Util.psQuote(Scheduler.taskName(config)) .. " -ErrorAction SilentlyContinue; "
+			.. "if ($t) { @{ State = [string]$t.State; Directory = [string]$t.Actions[0].WorkingDirectory; "
+			.. "Result = [long]($t | Get-ScheduledTaskInfo).LastTaskResult } | ConvertTo-Json -Compress }"
 	)
-	return if state ~= "" then state else nil
+	if not task then
+		return { kind = "missing" }
+	elseif not fs.isDir(task.Directory) then
+		return { kind = "broken", reason = `its folder {task.Directory} no longer exists` }
+	elseif mirror and not Util.samePath(task.Directory, mirror) then
+		return { kind = "broken", reason = `it runs in {task.Directory}, not in the mirror {mirror}` }
+	elseif task.State == "Disabled" then
+		return { kind = "broken", reason = "it is disabled" }
+	elseif task.Result ~= 0 and not table.find(NOT_FAILURES, task.Result) then
+		return { kind = "broken", reason = string.format("its last run failed with code 0x%X", task.Result) }
+	end
+	return { kind = "ok", state = task.State }
 end
 
 function Scheduler.install(config: Config.Config, mirror: string, minutes: number)

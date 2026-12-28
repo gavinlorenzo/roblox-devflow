@@ -19,6 +19,7 @@ local function scenario(count, studioUntil, rojoUntil, failBuild)
 	end
 	local session = { Windows = windows, Phase = "awaiting-connector-sync-review", StudioId = "preserve" }
 	local util = {
+		message = tostring,
 		readJson = function() return table.clone(session) end,
 		writeJson = function(_, value) session = value end,
 		wait = function(seconds)

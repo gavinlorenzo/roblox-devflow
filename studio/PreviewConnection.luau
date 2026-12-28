@@ -98,7 +98,7 @@ function Bridge.attach(app)
 		assert(#game:GetService("Players"):GetPlayers() == 0, "Preview cannot use Team Create")
 		connecting = true
 		app:endSession()
-		app.setHost("127.0.0.1")
+		app.setHost("localhost")
 		app.setPort(tostring(port))
 		app:startSession()
 		connecting = false
@@ -117,8 +117,8 @@ function Bridge.confirm(instanceMap, patch, serverInfo)
 	if not Bridge.active() then return nil end
 	local session = workspace:GetAttribute("DevflowSession")
 	local expected = workspace:GetAttribute("DevflowProject")
-	if serverInfo.projectName ~= expected or serverInfo.gameId ~= game.GameId
-		or serverInfo.placeId ~= game.PlaceId then
+	if serverInfo.projectName ~= expected or (serverInfo.gameId or 0) ~= game.GameId
+		or (serverInfo.placeId or 0) ~= game.PlaceId then
 		warn("[devflow] Refusing unexpected Rojo destination/project")
 		return "Abort"
 	end
@@ -127,6 +127,8 @@ function Bridge.confirm(instanceMap, patch, serverInfo)
 	if not RunService:IsEdit() then
 		return "Abort"
 	end
+	-- This copy was built from the worktree itself, so it holds no published art to protect.
+	if workspace:GetAttribute('DevflowBase') == 'build' then return 'Accept' end
 	-- After the initial structural review, ordinary source edits autosync through
 	-- Rojo. Removed art/objects still require an explicit exact-token review.
 	if workspace:GetAttribute('DevflowReviewedSession') == session then

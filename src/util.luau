@@ -35,6 +35,13 @@ function Util.trim(text: string): string
 	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- An error's message without the Lune stack traceback, for reports and logs.
+function Util.message(problem: any): string
+	local text = tostring(problem)
+	local stop = text:find("\nstack traceback:", 1, true)
+	return Util.trim(if stop then text:sub(1, stop - 1) else text)
+end
+
 -- Non-empty lines without carriage returns. Leading spaces are kept (git porcelain).
 function Util.lines(text: string): { string }
 	local lines = {}
@@ -163,7 +170,8 @@ function Util.wait(seconds: number)
 end
 
 local function quoteArgument(value: string): string
-	if value == "" or value:find('[%s"]') then
+	-- cmd.exe treats & ( ) ^ < > | as syntax unless the argument is quoted.
+	if value == "" or value:find('[%s"&()^<>|]') then
 		assert(not value:find('"'), "double quotes are not supported in process arguments")
 		return '"' .. value .. '"'
 	end

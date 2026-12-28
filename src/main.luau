@@ -8,6 +8,7 @@ local Baselines = require("./baselines")
 local Config = require("./config")
 local Embedded = require("./embedded")
 local Git = require("./git")
+local Init = require("./newconfig")
 local Machine = require("./machine")
 local Mirrors = require("./mirrors")
 local Plugin = require("./plugin")
@@ -15,15 +16,18 @@ local Preview = require("./preview")
 local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
 local Setup = require("./setup")
+local Skill = require("./skill")
 local Util = require("./util")
 
-local VERSION = "0.1.7"
+local VERSION = "0.2.0"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - Roblox checkout, Rojo and Studio preview workflow
 
 Run from any checkout of a project that has devflow.json.
 
+  devflow init                     Write a devflow.json for this repository
+  devflow skill install [--project]  Teach your coding agents devflow (--project: in this repository)
   devflow setup [--mirror DIR]     Do every machine setup step an agent can; list the user's
   devflow check                    Freshness report; exit 2 if this checkout is STALE
   devflow update [--restart-rojo]  Fast-forward clean mirrors, refresh baselines
@@ -36,9 +40,10 @@ Run from any checkout of a project that has devflow.json.
   devflow plugin install           Add the preview bridge to the Rojo plugin
   devflow rojo restart             Point the mirror's Rojo servers at the mirror
 
-  devflow preview start --places A,B [--worktree DIR] [--studio EXE] [--port 34900]
+  devflow preview start [--places A,B] [--worktree DIR] [--studio EXE] [--port 34900]
   devflow preview status --session ID [--studio-id Place=ID ...] [--snapshot Place=DIGEST ...]
   devflow preview stop --session ID
+  devflow preview clean            Delete the place copies of finished previews
   devflow preview preflight        Print the Luau to run in a preview's Edit model before Play
   devflow version
 ]]
@@ -74,6 +79,12 @@ local function flag(args: Args, name: string): string?
 	return list and list[#list]
 end
 
+local function sessionFlag(args: Args): string
+	local session = flag(args, "session")
+	assert(session, "pass --session <id or path to session.json>")
+	return session
+end
+
 local function pairsFlag(args: Args, name: string): { [string]: string }
 	local result = {}
 	local values: { string } = args.flags[name] or {}
@@ -92,7 +103,7 @@ local function check(config: Config.Config): number
 		print(`WARNING: git fetch failed; comparing against the last fetched {ref}`)
 	end
 	local origin = Git.origin(here)
-	if not (origin and table.find(config.repository.origins, origin)) then
+	if not Config.acceptsOrigin(config, origin) then
 		print(`WARNING: origin is {origin or "unset"}; devflow.json expects {table.concat(config.repository.origins, " or ")}`)
 	end
 	local fresh = Git.freshness(here, ref)
@@ -124,13 +135,25 @@ local function check(config: Config.Config): number
 	for _, status in Baselines.sync(config, false) do
 		print(if status.status == "stale" or status.status == "unknown" then "WARNING: " .. status.message else status.message)
 	end
-	if not Machine.getKey() then
+	local needsKey = false
+	for _, place in config.places do
+		needsKey = needsKey or place.assetSource ~= nil
+	end
+	if needsKey and not Machine.getKey() then
 		print("WARNING: no Open Cloud key on this machine; baselines cannot refresh (devflow setup lists the steps)")
 	end
-	local task = Scheduler.state(config)
-	print(`Scheduled update: {task or "NOT INSTALLED (devflow setup)"}`)
-	if not Plugin.installed() then
-		print("Rojo preview bridge: not installed (devflow setup)")
+	local scheduled = Scheduler.status(config, serving and serving.path)
+	if scheduled.kind == "broken" then
+		print(`WARNING: the scheduled update is not working: {scheduled.reason}. `
+			.. `Run devflow setup{if serving or not config.repository.serveBranch then "" else " --mirror <directory>"} to repair it, or devflow uninstall to remove it`)
+	elseif #config.repository.mirrorBranches > 0 then
+		print(`Scheduled update: {if scheduled.kind == "ok" then scheduled.state else "NOT INSTALLED (devflow setup)"}`)
+	end
+	local versionOk, version = pcall(Rojo.version, here)
+	if not versionOk then
+		print("WARNING: " .. Util.message(version))
+	elseif not Plugin.installed(version) then
+		print("WARNING: Studio's Rojo plugin lacks this version of the devflow bridge (devflow setup)")
 	end
 	return if stale then 2 else 0
 end
@@ -147,7 +170,7 @@ local function update(config: Config.Config, restartRojo: boolean)
 	local mirrors = Mirrors.find(config)
 	for _, mirror in mirrors do
 		local ok, result = pcall(Mirrors.update, config, mirror)
-		report(`{Mirrors.label(mirror)}: {if ok then result else "failed: " .. tostring(result)}`)
+		report(`{Mirrors.label(mirror)}: {if ok then result else "failed: " .. Util.message(result)}`)
 	end
 	for _, status in Baselines.sync(config, true) do
 		report(status.message)
@@ -163,7 +186,8 @@ end
 local function requireMirror(config: Config.Config): Mirrors.Mirror
 	local serving = Mirrors.serving(config, Mirrors.find(config))
 	if not serving then
-		error(`No checkout on {config.repository.serveBranch}; create the mirror worktree first`, 0)
+		local branch = config.repository.serveBranch
+		error(if branch then `No checkout on {branch}; run devflow setup --mirror <directory>` else "devflow.json lists no mirrorBranches, so there is no mirror", 0)
 	end
 	return serving
 end
@@ -178,6 +202,14 @@ local function main(argv: { string }): number
 	elseif command == "version" then
 		print(VERSION)
 		return 0
+	elseif command == "init" then
+		Init.run()
+		return 0
+	elseif command == "skill" and sub == "install" then
+		local root = Git.toplevel(process.cwd)
+		assert(not flag(args, "project") or root, "--project needs a git repository")
+		Skill.install(if flag(args, "project") then root else nil)
+		return 0
 	elseif command == "key" and sub == "set" then
 		Machine.setKey()
 		return 0
@@ -188,7 +220,7 @@ local function main(argv: { string }): number
 		print(Embedded.preflight)
 		return 0
 	elseif command == "preview" and sub == "watch" then
-		Preview.watch(flag(args, "session") :: string)
+		Preview.watch(sessionFlag(args))
 		return 0
 	elseif command == "preview" and sub == "stop" then
 		local session = flag(args, "session")
@@ -235,12 +267,19 @@ local function main(argv: { string }): number
 	elseif command == "rojo" and sub == "restart" then
 		local messages = Rojo.restart(config, requireMirror(config).path)
 		print(if #messages == 0 then "All mirror Rojo servers already serve the mirror" else table.concat(messages, "\n"))
+	elseif command == "preview" and sub == "clean" then
+		Preview.clean(config)
 	elseif command == "preview" and sub == "start" then
 		local places = flag(args, "places")
-		assert(places, "--places is required, e.g. --places Lobby,Arena")
-		Preview.start(config, flag(args, "worktree"), places:split(","), flag(args, "studio"), tonumber(flag(args, "port")) or 34900)
+		local names = if places then places:split(",") else {}
+		if not places then
+			for _, place in config.places do
+				table.insert(names, place.name)
+			end
+		end
+		Preview.start(config, flag(args, "worktree"), names, flag(args, "studio"), tonumber(flag(args, "port")) or 34900)
 	elseif command == "preview" and sub == "status" then
-		Preview.status(config, Preview.resolve(config, flag(args, "session") :: string), pairsFlag(args, "studio-id"), pairsFlag(args, "snapshot"))
+		Preview.status(config, Preview.resolve(config, sessionFlag(args)), pairsFlag(args, "studio-id"), pairsFlag(args, "snapshot"))
 	else
 		print(USAGE)
 		return 64
@@ -250,7 +289,7 @@ end
 
 local ok, result = pcall(main, process.args)
 if not ok then
-	print("devflow: " .. tostring(result))
+	print("devflow: " .. Util.message(result))
 	process.exit(1)
 end
 process.exit(result)

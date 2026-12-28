@@ -1,8 +1,11 @@
 -- Runs inside a preview's Edit datamodel at launch (Studio --task RunScript).
 -- devflow fills the double-underscore placeholders for each session.
 assert(#game:GetService("Players"):GetPlayers() == 0, "Team Create detected: refusing preview")
-game:SetUniverseId(__UNIVERSE__)
-game:SetPlaceId(__PLACE__)
+-- 0 means devflow.json gives this place no preview identity; DataStores then stay unavailable.
+if __PLACE__ ~= 0 then
+	game:SetUniverseId(__UNIVERSE__)
+	game:SetPlaceId(__PLACE__)
+end
 local metadata = {
 	DevflowSession = "__SESSION__",
 	DevflowSourceSha = "__SOURCE_SHA__",
@@ -11,6 +14,7 @@ local metadata = {
 	DevflowBranch = [==[__BRANCH__]==],
 	DevflowBaseSha = "__BASE_SHA__",
 	DevflowProject = "__PROJECT__",
+	DevflowBase = "__BASE__",
 	DevflowPort = __PORT__,
 }
 for name, value in metadata do

@@ -1,4 +1,5 @@
 --!strict
+local fs = require("@lune/fs")
 local Util = require("./util")
 
 local Git = {}
@@ -56,6 +57,16 @@ end
 
 function Git.isAncestor(dir: string, ancestor: string, descendant: string): boolean
 	return (Git.try(dir, { "merge-base", "--is-ancestor", ancestor, descendant }))
+end
+
+-- Hides a file pattern from this clone's git status without touching .gitignore.
+function Git.exclude(dir: string, pattern: string)
+	local file = Util.full(Git.run(dir, { "rev-parse", "--git-path", "info/exclude" }), dir)
+	local existing = if fs.isFile(file) then fs.readFile(file) else ""
+	if not table.find(Util.lines(existing), pattern) then
+		Util.ensureDir((file:match("^(.*)\\[^\\]+$")) :: string)
+		fs.writeFile(file, existing .. (if existing == "" or existing:sub(-1) == "\n" then "" else "\n") .. pattern .. "\n")
+	end
 end
 
 return Git

@@ -19,7 +19,7 @@ export type Config = {
 		origins: { string },
 		mainBranch: string,
 		mirrorBranches: { string },
-		serveBranch: string, -- mirror whose checkout the servePort Rojo servers serve
+		serveBranch: string?, -- mirror whose checkout the servePort Rojo servers serve
 		localSectionFile: string?,
 	},
 	places: { Place },
@@ -45,6 +45,12 @@ local DEFAULT_SERVICES = {
 	"StarterGui",
 	"StarterPlayer",
 }
+
+-- "host/owner/repo" for any spelling of a remote URL (SSH, HTTPS, with or without .git).
+local function repositoryKey(url: string): string
+	local key = url:lower():gsub("^%a[%w+.-]*://", ""):gsub("^[^/@]+@", ""):gsub("%.git/?$", ""):gsub("/$", "")
+	return (key:gsub("^([^/:]+):", "%1/"))
+end
 
 local function fail(message: string): never
 	error(`{Config.FILE}: {message}`, 0)
@@ -77,7 +83,7 @@ function Config.load(start: string?, fallback: string?): Config
 		end
 	end
 	if not root or not file then
-		error(`No {Config.FILE} found in {start or process.cwd} or its parents; run devflow from a project checkout`, 0)
+		error(`No {Config.FILE} found in {start or process.cwd} or its parents; run devflow from a project checkout, or run devflow init to create the file`, 0)
 	end
 	local raw = Util.readJson(file)
 	if type(raw.name) ~= "string" or not raw.name:match("^[%w%-_]+$") then
@@ -92,6 +98,9 @@ function Config.load(start: string?, fallback: string?): Config
 		if type(place.name) ~= "string" or type(place.project) ~= "string" then
 			fail(`places[{index}] needs a name and a Rojo project path`)
 		end
+		if not place.name:match("^[%w%-_]+$") then
+			fail(`places[{index}].name must be letters, digits, '-' or '_'`)
+		end
 		if not fs.isFile(Util.join(root, place.project)) then
 			fail(`places[{index}].project {place.project} does not exist`)
 		end
@@ -100,7 +109,7 @@ function Config.load(start: string?, fallback: string?): Config
 	if #places == 0 then
 		fail("places must list at least one place")
 	end
-	local mirrorBranches = repository.mirrorBranches or { repository.mainBranch or "main" }
+	local mirrorBranches = repository.mirrorBranches or {}
 	if repository.serveBranch and not table.find(mirrorBranches, repository.serveBranch) then
 		fail("repository.serveBranch must be one of mirrorBranches")
 	end
@@ -139,6 +148,19 @@ function Config.place(config: Config, name: string): Place
 		table.insert(names, place.name)
 	end
 	error(`Unknown place '{name}'; this project has {table.concat(names, ", ")}`, 0)
+end
+
+-- Whether a checkout's origin is one of the repositories devflow.json accepts.
+function Config.acceptsOrigin(config: Config, origin: string?): boolean
+	if not origin then
+		return false
+	end
+	for _, accepted in config.repository.origins do
+		if repositoryKey(accepted) == repositoryKey(origin) then
+			return true
+		end
+	end
+	return false
 end
 
 -- Remote-tracking ref for the integrated branch.

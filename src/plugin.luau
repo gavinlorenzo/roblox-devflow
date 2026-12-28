@@ -13,7 +13,7 @@ local Util = require("./util")
 
 local Plugin = {}
 
-local SENTINEL = "-- devflow preview bridge v1"
+local SENTINEL = "-- devflow preview bridge v3"
 
 function Plugin.path(): string
 	local override = process.env.DEVFLOW_PLUGIN_PATH
@@ -43,9 +43,12 @@ local function replace(source: string, old: string, new: string): string
 	return source:sub(1, start - 1) .. new .. source:sub((stop :: number) + 1)
 end
 
-function Plugin.install(): string
-	local version = Rojo.version()
-	assert(version == Rojo.REQUIRED_VERSION, `devflow's bridge supports Rojo {Rojo.REQUIRED_VERSION}; found {version}`)
+local function pluginVersion(root: any): string
+	return Util.trim(tostring(root.Version.Value))
+end
+
+function Plugin.install(directory: string?): string
+	local version = Rojo.version(directory)
 	local path = Plugin.path()
 	local backups = Util.join(Machine.root(), "plugin-backups")
 	Util.ensureDir(backups)
@@ -57,14 +60,13 @@ function Plugin.install(): string
 	if fs.isFile(path) then
 		roots, plugin = load(path)
 	end
-	if not plugin or patched(plugin) then
+	if not plugin or patched(plugin) or pluginVersion(roots[1]) ~= version then
 		-- Patch a pristine copy of the matching Rojo plugin, never a patched one.
-		Util.run("rojo", { "plugin", "install" })
+		Util.run("rojo", { "plugin", "install" }, directory)
 		roots, plugin = load(path)
 	end
-	local versionValue = (roots[1].Version :: any).Value
-	assert(tostring(versionValue):match("^%s*" .. Rojo.REQUIRED_VERSION:gsub("%.", "%%.") .. "%s*$"),
-		`installed plugin is not Rojo {Rojo.REQUIRED_VERSION}`)
+	local found = pluginVersion(roots[1])
+	assert(found == version, `installed plugin is Rojo {found}, not {version}`)
 	local source = (plugin.App :: any).Source :: string
 	source = replace(source, 'local App = Roact.Component:extend("App")',
 		SENTINEL .. '\nlocal PreviewConnection = require(Plugin.PreviewConnection)\nlocal App = Roact.Component:extend("App")')
@@ -103,13 +105,14 @@ function Plugin.install(): string
 	return `Patched {path} (Rojo {version}). New Studio windows load the bridge; open ones keep their plugin until restarted. Backups: {backups}`
 end
 
-function Plugin.installed(): boolean
+-- Studio has one Rojo plugin, so it must also match the version this project pins.
+function Plugin.installed(version: string): boolean
 	local path = Plugin.path()
 	if not fs.isFile(path) then
 		return false
 	end
-	local _, plugin = load(path)
-	return ((plugin.App :: any).Source :: string):find(SENTINEL, 1, true) ~= nil
+	local roots, plugin = load(path)
+	return pluginVersion(roots[1]) == version and ((plugin.App :: any).Source :: string):find(SENTINEL, 1, true) ~= nil
 end
 
 return Plugin
