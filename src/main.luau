@@ -4,25 +4,31 @@
 -- specifics live in each repository's devflow.json.
 local fs = require("@lune/fs")
 local process = require("@lune/process")
+local serde = require("@lune/serde")
+local task = require("@lune/task")
+local Embedded = require("./embedded")
 local Baselines = require("./baselines")
 local Building = require("./building")
 local Config = require("./config")
 local Git = require("./git")
+local InGame = require("./ingame")
 local Init = require("./newconfig")
 local Machine = require("./machine")
 local Mirrors = require("./mirrors")
 local Play = require("./play")
 local Rojo = require("./rojo")
 local Scheduler = require("./scheduler")
+local Session = require("./session")
 local Setup = require("./setup")
 local Skill = require("./skill")
 local Staging = require("./staging")
 local Studio = require("./studio")
 local Testing = require("./testing")
+local Unit = require("./unit")
 local Util = require("./util")
 local Window = require("./window")
 
-local VERSION = "0.3.0"
+local VERSION = "0.4.0"
 
 local USAGE = [[
 devflow ]] .. VERSION .. [[ - build and test a Roblox game from git worktrees
@@ -36,7 +42,12 @@ Set up
 Work on this worktree. Add --places A,B to choose places, or --worktree DIR
   devflow open                     Open it in Studio, or update its open window
   devflow play [--seconds 10] [--keep]   Update, press Play, and report errors with a screenshot
-  devflow test [NAME]              Run the project's *.test.luau files
+      [--setup a,b=1]              Bring the game to a situation from setups.luau first
+      [--players 2]                Play with several players, each in their own window
+  devflow buttons                  List the buttons on screen in the playtest
+  devflow click NAME               Click a button by its name, text or path
+  devflow test [NAME] [--unit]     Run the project's tests (--unit: only those that need no Studio)
+  devflow run server|client CODE   Run Luau (or a .luau file) inside the playtest, as the game
   devflow shots [NAME]             Take pictures from the project's fixed cameras
   devflow capture PATH FILE.rbxm   Save something built in the window into the worktree
   devflow close                    Close its windows without saving
@@ -108,6 +119,32 @@ local function withStudio(action: (client: Studio.Client) -> number): number
 	return result
 end
 
+-- Works on every place at the same time, and adds up what the action returns.
+local function together<T>(items: { T }, action: (client: Studio.Client, item: T) -> number): number
+	local total, running = 0, #items
+	local problems = {}
+	for _, item in items do
+		task.spawn(function()
+			local ok, result: any = pcall(withStudio, function(client): number
+				return action(client, item)
+			end)
+			if ok then
+				total += result
+			else
+				table.insert(problems, Util.message(result))
+			end
+			running -= 1
+		end)
+	end
+	while running > 0 do
+		task.wait(0.05)
+	end
+	if #problems > 0 then
+		error(table.concat(problems, "\n"), 0)
+	end
+	return total
+end
+
 -- Commands that work on one worktree. The worktree's own devflow.json applies.
 local function work(command: string, args: Args): number?
 	local worktree = Window.defaultWorktree(flag(args, "worktree"))
@@ -121,69 +158,133 @@ local function work(command: string, args: Args): number?
 		return id
 	end
 
-	if command == "open" then
-		return withStudio(function(client)
-			for _, place in chosenPlaces(config, args) do
-				ensure(client, place)
+	-- The window that --studio-id or --places names, or this worktree's only open one.
+	local function playing(client: Studio.Client): string
+		local chosen = flag(args, "studio-id")
+		if chosen then
+			return chosen
+		end
+		local found = {}
+		for _, place in chosenPlaces(config, args) do
+			local ok, _, id = pcall(Window.current, client, config, worktree, place)
+			if ok then
+				table.insert(found, id)
 			end
+		end
+		assert(#found > 0, "Nothing is open here; run devflow play --keep")
+		assert(#found == 1, "Several places are open; choose one with --places")
+		return found[1]
+	end
+
+	if command == "open" then
+		return together(chosenPlaces(config, args), function(client, place)
+			ensure(client, place)
 			return 0
 		end)
 	elseif command == "play" then
 		local seconds = tonumber(flag(args, "seconds") or "10")
 		assert(seconds, "--seconds needs a number")
-		return withStudio(function(client)
-			local failed = 0
-			for _, place in chosenPlaces(config, args) do
-				local id = ensure(client, place)
-				local directory = Play.runDirectory(config.name, "play-" .. place.name)
-				local ok, problem = pcall(function()
-					Play.start(client, id)
-					Util.wait(seconds)
-					local entries = Play.logs(client, id)
-					Play.printLogs(entries, Play.writeLogs(directory, entries))
-					print("  Screenshot: " .. Play.screenshot(client, id, "Client", Util.join(directory, "client")))
-					failed += #Play.errors(entries)
-				end)
-				if ok and flag(args, "keep") then
-					print("  Still playing. Test it with the Studio MCP tools, then run devflow play or devflow close")
-				else
-					pcall(Play.stop, client, id)
+		local setups, setup = Testing.setups(config, worktree), flag(args, "setup")
+		local names = if setup then setup:split(",") else {}
+		local players = tonumber(flag(args, "players") or "1")
+		assert(players, "--players needs a number")
+		local failed = together(chosenPlaces(config, args), function(client, place)
+			local id = ensure(client, place)
+			local directory = Play.runDirectory(config, "play-" .. place.name)
+			local errors = 0
+			local ok, problem = pcall(function()
+				local session = Session.start(client, id, players)
+				Testing.applySetups(session, directory, setups, names)
+				Util.wait(seconds)
+				local entries = Play.logs(session)
+				Play.printLogs(place.name, entries, Play.writeLogs(directory, entries))
+				for index, player in session.clients do
+					local name = if players == 1 then "client" else `player{index}`
+					print(`  Screenshot: {Play.screenshot(client, player, "Client", Util.join(directory, name))}`)
 				end
-				if not ok then
-					error(problem, 0)
+				errors = #Play.errors(entries)
+				if flag(args, "keep") then
+					print(`{place.name} is still playing. Explore it with devflow run and the Studio MCP tools. devflow play or devflow close stops it`)
+					if players > 1 then
+						print(`  server: {session.server}\n  players: {table.concat(session.clients, ", ")}`)
+					end
 				end
+			end)
+			if not ok or not flag(args, "keep") then
+				pcall(Session.stop, client, id)
 			end
-			return if failed > 0 then 1 else 0
+			if not ok then
+				error(problem, 0)
+			end
+			return errors
+		end)
+		return if failed > 0 then 1 else 0
+	elseif command == "run" then
+		local side, code = args.positional[2], args.positional[3]
+		assert((side == "server" or side == "client") and code, "usage: devflow run <server|client> <code or file.luau> [--places Place] [--studio-id ID]")
+		return withStudio(function(client)
+			local id = playing(client)
+			local source = if code:match("%.luau$") then fs.readFile(code) else code
+			local chunks = {
+				{ name = "t", file = "devflow", source = Embedded.helpers },
+				{ name = "extend", file = "helpers.luau", source = Testing.setups(config, worktree).helpers },
+			}
+			local value = InGame.run(client, id, if side == "server" then "Server" else "Client", chunks, "extend(t)\n" .. source)
+			print(if type(value) == "string" then value else serde.encode("json", value, true))
+			return 0
+		end)
+	elseif command == "click" then
+		local button = args.positional[2]
+		assert(button, "usage: devflow click <button name, text or path> [--places Place]")
+		return withStudio(function(client)
+			Play.click(client, playing(client), button)
+			return 0
+		end)
+	elseif command == "buttons" then
+		return withStudio(function(client)
+			print(Studio.run(client, playing(client), "Client", "local WANTED, SECONDS\n" .. Embedded.gui))
+			return 0
 		end)
 	elseif command == "test" then
 		local filter = args.positional[2]
-		local tests = Testing.find(config, worktree, filter)
-		if #tests == 0 then
-			error(`No tests{if filter then ` matching {filter}` else ""} in {Testing.directory(config, worktree)}`, 0)
+		local directory = Testing.directory(config, worktree)
+		local suites = Unit.find(config, directory, filter)
+		local tests: { Testing.Test } = if flag(args, "unit") then {} else Testing.find(config, worktree, filter)
+		if #tests + #suites == 0 then
+			error(`No tests{if filter then ` matching {filter}` else ""} in {directory}`, 0)
 		end
-		return withStudio(function(client)
-			local studios: { [string]: string } = {}
-			local failed = 0
-			for _, test in tests do
-				local place = Config.place(config, test.place)
-				local id = studios[place.name] or ensure(client, place)
-				studios[place.name] = id
-				if Testing.run(client, config, id, test) then
-					failed += 1
-				end
+		if #suites > 0 then
+			local started = os.clock()
+			local passed, failed = Unit.run(config, worktree, suites)
+			print(`{passed} of {passed + failed} unit tests passed ({string.format("%.1f", os.clock() - started)} s)`)
+			if failed > 0 or #tests == 0 then
+				return if failed > 0 then 1 else 0
 			end
-			print(`{#tests - failed} of {#tests} tests passed`)
-			if failed == 0 and not filter then
-				Testing.recordPass(config, worktree)
+		end
+		local setups = Testing.setups(config, worktree)
+		local places: { Config.Place } = {}
+		local byPlace: { [string]: { Testing.Test } } = {}
+		for _, test in tests do
+			if not byPlace[test.place] then
+				byPlace[test.place] = {}
+				table.insert(places, Config.place(config, test.place))
 			end
-			return if failed > 0 then 1 else 0
+			table.insert(byPlace[test.place], test)
+		end
+		local failed = together(places, function(client, place)
+			return Testing.run(client, config, ensure(client, place), setups, byPlace[place.name])
 		end)
+		print(`{#tests - failed} of {#tests} tests passed`)
+		if failed == 0 and not filter then
+			Testing.recordPass(config, worktree)
+		end
+		return if failed > 0 then 1 else 0
 	elseif command == "shots" then
 		if #config.cameras == 0 then
 			error('devflow.json has no cameras; add { "name", "place", "position", "lookAt" } entries under "cameras"', 0)
 		end
 		return withStudio(function(client)
-			local directory = Play.runDirectory(config.name, "shots-" .. (args.positional[2] or "current"):gsub("[^%w%-_]", "-"))
+			local directory = Play.runDirectory(config, "shots-" .. (args.positional[2] or "current"):gsub("[^%w%-_]", "-"))
 			local count = 0
 			for _, place in chosenPlaces(config, args) do
 				count += Building.shots(client, config, ensure(client, place), place.name, directory)

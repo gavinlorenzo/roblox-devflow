@@ -14,6 +14,7 @@ local Embedded = require("./embedded")
 local Git = require("./git")
 local Machine = require("./machine")
 local Rojo = require("./rojo")
+local Session = require("./session")
 local Studio = require("./studio")
 local StudioApp = require("./studioapp")
 local Util = require("./util")
@@ -114,13 +115,7 @@ local function assemble(config: Config.Config, worktree: string, place: Config.P
 		baseline = nil
 	end
 	local inputs = fingerprint(projectFile, project, baseline)
-	local buildFile = Util.join(directory, "build.rbxl")
-	local result = Util.exec("rojo", { "build", projectFile, "-o", buildFile }, worktree)
-	if not result.ok then
-		error(`Rojo could not build {place.name}: {Util.trim(result.stderr)}`, 0)
-	end
-	local built = roblox.deserializePlace(fs.readFile(buildFile))
-	fs.removeFile(buildFile)
+	local built = roblox.deserializePlace(Rojo.build(worktree, place, directory))
 	if not baseline then
 		return { model = built, scripts = scriptsOf(built), removed = {}, inputs = inputs }
 	end
@@ -236,9 +231,7 @@ function Window.close(client: Studio.Client?, state: State)
 			assert(client)
 			local id = Studio.find(client, Window.fileName(state))
 			assert(id)
-			if not Studio.text(Studio.call(client, "get_studio_state", { studio_id = id })):find("Mode: Edit", 1, true) then
-				Studio.call(client, "start_stop_play", { studio_id = id, is_start = false })
-			end
+			Session.stop(client, id)
 			Studio.run(client, id, "Edit", 'workspace:SetAttribute("DevflowClose", true) return true')
 			local deadline = os.clock() + 10
 			while Util.ownedAlive(state.studio) and os.clock() < deadline do
@@ -360,9 +353,7 @@ function Window.ensure(client: Studio.Client, config: Config.Config, worktree: s
 		local id = Studio.await(client, Window.fileName(previous), 20, function()
 			return Util.ownedAlive(previous.studio)
 		end)
-		if not Studio.text(Studio.call(client, "get_studio_state", { studio_id = id })):find("Mode: Edit", 1, true) then
-			Studio.call(client, "start_stop_play", { studio_id = id, is_start = false })
-		end
+		Session.stop(client, id)
 		local changes = diff(scriptsOf(roblox.deserializePlace(fs.readFile(previous.current))), assembled.scripts)
 		if changes then
 			local edited = #changes.written + #changes.removed > 0

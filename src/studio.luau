@@ -15,6 +15,12 @@ type Content = { type: string, text: string?, data: string?, mimeType: string? }
 
 local ENABLE = "In Studio open Assistant > ... > Manage MCP Servers and turn on 'Enable Studio as MCP server', then try again."
 
+function Studio.disconnect(client: Client)
+	pcall(function()
+		client.child:kill()
+	end)
+end
+
 local function receive(client: Client, id: number): any
 	while true do
 		local stop = client.buffer:find("\n", 1, true)
@@ -35,11 +41,39 @@ local function receive(client: Client, id: number): any
 	end
 end
 
-local function request(client: Client, method: string, params: any): any
+local function request(client: Client, method: string, params: any, seconds: number): any
 	local id = client.nextId
 	client.nextId += 1
 	client.child.stdin:write(serde.encode("json", { jsonrpc = "2.0", id = id, method = method, params = params }) .. "\n")
-	local message = receive(client, id)
+	-- A window that crashes or closes never answers, and a read cannot be cancelled,
+	-- so whichever comes first, the answer or the time limit, wakes this thread.
+	local thread = coroutine.running()
+	local ok, message: any = nil, nil
+	local waiting = false
+	task.spawn(function()
+		ok, message = pcall(receive, client, id)
+		if waiting then
+			waiting = false
+			task.spawn(thread)
+		end
+	end)
+	if ok == nil then
+		waiting = true
+		local limit = task.delay(seconds, function()
+			if waiting then
+				waiting = false
+				task.spawn(thread)
+			end
+		end)
+		coroutine.yield()
+		pcall(task.cancel, limit)
+	end
+	if ok == nil then
+		Studio.disconnect(client)
+		error(`Studio did not answer {params.name or method} within {seconds} seconds`, 0)
+	elseif not ok then
+		error(message, 0)
+	end
 	if message.error then
 		error(`Studio MCP {method} failed: {message.error.message}`, 0)
 	end
@@ -56,15 +90,9 @@ function Studio.connect(): Client
 		protocolVersion = "2025-06-18",
 		capabilities = { roots = { listChanged = false } },
 		clientInfo = { name = "devflow", version = "1" },
-	})
+	}, 30)
 	client.child.stdin:write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 	return client
-end
-
-function Studio.disconnect(client: Client)
-	pcall(function()
-		client.child:kill()
-	end)
 end
 
 function Studio.call(client: Client, tool: string, arguments: { [string]: any }): { Content }
@@ -73,7 +101,7 @@ function Studio.call(client: Client, tool: string, arguments: { [string]: any })
 	if next(arguments) ~= nil then
 		params.arguments = arguments
 	end
-	local result = request(client, "tools/call", params)
+	local result = request(client, "tools/call", params, (arguments.timeout or 120) + 30)
 	if result.isError then
 		error(`{tool}: {if result.content[1] then result.content[1].text else "failed"}`, 0)
 	end

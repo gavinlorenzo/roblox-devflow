@@ -84,7 +84,6 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 	local manifestFile = Util.join(directory, "baselines.json")
 	local manifest = if fs.isFile(manifestFile) then Util.readJson(manifestFile) else {}
 	local key = if refresh then Machine.getKey() else nil
-	local changed = false
 	local results: { Status } = {}
 	for _, place in config.places do
 		if only and not table.find(only, place.name) then
@@ -127,14 +126,14 @@ function Baselines.sync(config: Config.Config, refresh: boolean, only: { string 
 				Sha256 = Util.sha256File(file),
 				DownloadedUtc = DateTime.now():toIsoDate(),
 			}
-			changed = true
+			-- Another place may have finished its download in the meantime.
+			local latestManifest = if fs.isFile(manifestFile) then Util.readJson(manifestFile) else {}
+			latestManifest[name] = manifest[name]
+			Util.writeJson(manifestFile, latestManifest)
 			table.insert(results, { place = name, status = "refreshed", message = `Baseline {name}: refreshed from place {source} published {stamp(latest)}` })
 		else
 			table.insert(results, { place = name, status = "failed", message = `Baseline {name}: refresh failed: {Util.message(problem)}` })
 		end
-	end
-	if changed then
-		Util.writeJson(manifestFile, manifest)
 	end
 	return results
 end

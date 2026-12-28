@@ -62,7 +62,7 @@ By default, a window contains what Rojo builds from your repository. If your map
 
 - `devflow setup` trusts the Rokit tools that the project pins and runs the `dependencies.setup` command in `devflow.json`. The scheduled update can run that command again when dependencies change. Only use devflow with repositories you trust.
 - The scheduled task runs every 5 minutes as your Windows user. `devflow setup` adds it only when the machine has a mirror.
-- devflow keeps copies of your published places, logs and screenshots under `%LOCALAPPDATA%\devflow`. It keeps the 20 newest runs for each project.
+- devflow keeps copies of your published places, logs and screenshots under `%LOCALAPPDATA%\devflow`. It keeps the 40 newest runs for each worktree.
 - Opening a window updates Roblox Studio if it is out of date and no Studio window is open.
 
 [Uninstall](#uninstall) explains how to undo this.
@@ -137,7 +137,7 @@ devflow records the copy against the current publish, so `check` reports it as s
 | `places[].previewPlace` | The place id that windows use, inside `preview.universe`. Use a place you own, never production, so that test saves stay away from real players. Without it, DataStores do not work in the window. |
 | `preview.gameSessionAttribute` | A Workspace attribute that devflow sets to a new value for each window and each test. Read it in Studio and add it to your DataStore names, so that windows and tests never share saves. |
 | `preview.requiredPaths` / `requiredContent` | Files and text that a worktree must have before devflow opens it. |
-| `tests` | The folder that holds `*.test.luau` files. The default is `tests/devflow`. |
+| `tests` | The folder that holds the tests, `setups.luau` and `helpers.luau`. The default is `tests/devflow`. |
 | `cameras` | The views that `devflow shots` takes. Leave out `place` to use a camera in every place. |
 | `limits.parts` | The most parts that one captured model can have. |
 | `staging` | The staging place for each place that `devflow stage` can publish. |
@@ -152,8 +152,10 @@ Run these from a worktree on a named branch. To open a window, the branch must c
 | Command | What it does |
 |---|---|
 | `devflow open` | Opens the worktree in Studio, or updates its open window. |
-| `devflow play` | Updates the window, presses Play for 10 seconds, and reports script errors, logs and a screenshot. Exit code 1 means there were errors. `--seconds` changes the time, and `--keep` leaves the game running. |
-| `devflow test [name]` | Runs each test in its own playtest with a new save. |
+| `devflow play` | Updates the window, presses Play for 10 seconds, and reports script errors, logs and a screenshot. Exit code 1 means there were errors. `--seconds` changes the time, and `--keep` leaves the game running. `--setup coins=5000` brings the game to a situation from `setups.luau` first, and `--players 2` starts several players. |
+| `devflow run <server\|client> <code>` | Runs Luau, or a `.luau` file, inside the running playtest and prints the result. The code shares the game's own modules. |
+| `devflow buttons` / `devflow click <name>` | Lists the buttons on screen in the playtest, or clicks one by its name, text or path. |
+| `devflow test [name]` | Runs the tests. `*.test.luau` files play the game, each with a new save unless they are marked `shared`. `*.unit.luau` files test logic without Studio, and `--unit` runs only those. |
 | `devflow shots [name]` | Takes a picture from each camera in `devflow.json`. |
 | `devflow capture <path> <file.rbxm>` | Saves an object from the window into the worktree, and tells you how to add it to your Rojo project. |
 | `devflow close` | Closes the worktree's windows without saving. |

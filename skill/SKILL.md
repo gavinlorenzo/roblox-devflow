@@ -40,7 +40,11 @@ DataStores do not work in a window until the place has a `previewPlace` and `pre
 
 Add `--places A,B` to choose places and `--seconds N` to play for longer.
 
-To explore the running game yourself, run `devflow play --keep`. It prints a `studio_id`. Pass that ID to the Roblox Studio MCP tools, such as `execute_luau`, `screen_capture` and `user_mouse_input`. Other Studio windows may be the user's own work, so leave them alone. The next `devflow play` stops the old playtest first.
+To explore the running game yourself, run `devflow play --keep`. It prints a `studio_id`. Pass that ID to the Roblox Studio MCP tools, such as `screen_capture` and `user_mouse_input`.
+
+`devflow buttons` lists the buttons on screen, and `devflow click Shop` clicks one by its name, text or path.
+
+To read or change what the game's own modules hold, use `devflow run server "return require(game.ReplicatedStorage.Shared.Shop).Stock"` (or `client`). It runs the code, or a `.luau` file, as a game script and prints what it returns. Do not use `execute_luau` for this: it loads a second copy of every module, so it reads the wrong state and can start a second save loader. Other Studio windows may be the user's own work, so leave them alone. The next `devflow play` stops the old playtest first.
 
 ## Write tests
 
@@ -53,7 +57,7 @@ return {
 		{ name = "start with no coins", server = function(t)
 			t.equal(t.player.leaderstats.Coins.Value, 0)
 		end },
-		{ click = "LocalPlayer.PlayerGui.Shop.Open" },
+		{ click = "OpenShop" },
 		{ name = "the shop opens", client = function(t)
 			t.eventually(function() return t.player.PlayerGui.Shop.Window.Visible end, 5)
 		end },
@@ -66,7 +70,7 @@ Each step has exactly one action:
 
 - `server` or `client`: a function that runs on that side of the game
 - `press = "E"`, `hold = "W"` with `seconds`, or `type = "text"`: keyboard input
-- `click = "LocalPlayer.PlayerGui.Path"`: click a GUI object
+- `click = "Buy"`: click a button by its name, its text or its full path. It waits up to 15 seconds for the button to be on screen, still and not covered. If several buttons match, the error lists their paths
 - `moveTo = { x, y, z }` or a path: walk there
 - `wait = 2`: wait that many seconds
 - `shot = "name"`: save a screenshot
@@ -74,6 +78,50 @@ Each step has exactly one action:
 `t` has `player`, `expect(condition, message)`, `equal(actual, expected, message)`, `eventually(check, seconds, message)`, `find("ReplicatedStorage.Path", seconds)`, and `save(name, value)` and `load(name)` to carry a value to a later step.
 
 Each function runs on its own in Studio, so it cannot use local variables that another step changed. Code outside the functions runs before Studio starts, so it cannot use `game`. Wait with `t.eventually` instead of a fixed `wait` when you can. If the game logs an error that is expected, list a pattern for it in `allowErrors = { "pattern" }`.
+
+To use the same check in several tests, add it to `t` in `tests/devflow/helpers.luau`, which returns `function(t) function t.shopIsOpen() ... end end`.
+
+Each test starts its own playtest, which takes about 5 seconds. Mark a test `shared = true` when it works whatever another test did before it, and devflow runs all shared tests of a place in one playtest. Tests of different places run at the same time.
+
+Steps run as ordinary game scripts, so `require` returns the modules that the running game uses.
+
+### Jump to a situation
+
+Do not play through the game to reach the thing you want to test. Put the way to get there in `tests/devflow/setups.luau`, as named lists of steps:
+
+```luau
+return {
+	coins = {
+		{ server = function(t, amount)
+			require(game.ServerStorage.PlayerData).Get(t.player).Coins = amount
+		end },
+	},
+}
+```
+
+A test uses it with `setup = { "coins=5000" }`, and it runs before the steps. You can use the same setup by hand: `devflow play --keep --setup coins=5000`. Setups run in the order you list them, and the text after `=` is passed to each function. Read the existing setups before you write a new one.
+
+### Test with several players
+
+Set `players = 2` in a test. Every player gets a real client. Steps act as player 1 unless they have `player = 2`, and `t.players` holds all of them on the server. Use `"player2:coins=5000"` to apply a setup to another player.
+
+`devflow play --keep --players 2` opens the same thing by hand and prints an ID for the server and for each player. Pass one to `run`, `click` or `buttons` with `--studio-id`.
+
+### Test logic without Studio
+
+Put rules, prices, rewards and other pure logic in `tests/devflow/<name>.unit.luau`. These run in about a second with `devflow test --unit`, so use them for the many cases, and use playtests for what needs the running game.
+
+```luau
+-- place: Lobby
+return {
+	["a crate never costs less than the floor"] = function(t)
+		local Shop = require(game.ReplicatedStorage.Shared.Shop)
+		t.expect(Shop.PriceOf("Bronze") >= Shop.MIN_PRICE)
+	end,
+}
+```
+
+The first comment chooses the place. `require` runs the project's real modules, and every test gets modules that have not run yet. There are no players, events, physics or data stores. When a module needs one, replace it before you require the module: `t.mock("DataStoreService", {...})` for a service, or `t.mock("ReplicatedStorage.Shared.Network", {...})` for a module.
 
 ## Build models and maps
 

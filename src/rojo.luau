@@ -1,5 +1,6 @@
 --!strict
 -- Rojo project trees, and the servers a mirror runs on fixed ports.
+local fs = require("@lune/fs")
 local Config = require("./config")
 local Machine = require("./machine")
 local Util = require("./util")
@@ -42,6 +43,19 @@ function Rojo.fileRoots(node: any, into: { string }?): { string }
 		end
 	end
 	return roots
+end
+
+-- The place file that Rojo makes from the worktree alone. It is written in `directory` for a moment.
+function Rojo.build(worktree: string, place: Config.Place, directory: string): string
+	Util.ensureDir(directory)
+	local file = Util.join(directory, `build-{Util.newId():sub(1, 8)}.rbxl`)
+	local result = Util.exec("rojo", { "build", Util.full(place.project, worktree), "-o", file }, worktree)
+	if not result.ok then
+		error(`Rojo could not build {place.name}: {Util.trim(result.stderr)}`, 0)
+	end
+	local content = fs.readFile(file)
+	fs.removeFile(file)
+	return content
 end
 
 -- The Rojo version that `directory` pins.

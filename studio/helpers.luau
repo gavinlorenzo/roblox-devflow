@@ -1,7 +1,11 @@
 -- The `t` that a test step receives.
 local Players = game:GetService("Players")
 local t = {}
-t.player = Players.LocalPlayer or Players:GetPlayers()[1]
+t.players = Players:GetPlayers()
+table.sort(t.players, function(a, b)
+	return a.Name < b.Name
+end)
+t.player = Players.LocalPlayer or t.players[1]
 
 function t.expect(condition, message)
 	if not condition then
@@ -52,3 +56,5 @@ end
 function t.load(name)
 	return workspace:GetAttribute("DevflowTest_" .. name)
 end
+
+return t

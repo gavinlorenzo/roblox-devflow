@@ -2,22 +2,23 @@
 -- Playtests a window and collects what happened: errors, warnings and a screenshot.
 local DateTime = require("@lune/datetime")
 local fs = require("@lune/fs")
-local task = require("@lune/task")
+local Config = require("./config")
 local Embedded = require("./embedded")
 local Machine = require("./machine")
+local Session = require("./session")
 local Studio = require("./studio")
 local Util = require("./util")
 
 local Play = {}
 
-export type Entry = { side: "Server" | "Client", kind: string, text: string, count: number }
+export type Entry = { side: string, kind: string, text: string, count: number }
 
-local KEEP_RUNS = 20
+local KEEP_RUNS = 40
 
--- A new folder for one run's evidence. Only the newest runs are kept.
-function Play.runDirectory(project: string, name: string): string
-	local root = Util.join(Machine.project(project), "runs")
-	Util.ensureDir(root)
+-- A new folder for one run's evidence. Only each worktree's newest runs are kept.
+function Play.runDirectory(config: Config.Config, name: string): string
+	local root = Util.join(Machine.project(config.name), "runs", (config.root:match("([^\\/]+)[\\/]*$")) :: string)
+	Util.ensureDirs(root)
 	local entries = fs.readDir(root)
 	table.sort(entries)
 	for index = 1, #entries - KEEP_RUNS + 1 do
@@ -28,37 +29,30 @@ function Play.runDirectory(project: string, name: string): string
 	return directory
 end
 
--- Starts Play and waits until the player is in the game on both sides.
-function Play.start(client: Studio.Client, studio: string)
-	Studio.call(client, "start_stop_play", { studio_id = studio, is_start = true })
-	local deadline = os.clock() + 60
-	while true do
-		local ok, ready = pcall(function()
-			return Studio.run(client, studio, "Server", 'return #game:GetService("Players"):GetPlayers() > 0')
-				and Studio.run(client, studio, "Client", 'return game:IsLoaded() and game:GetService("Players").LocalPlayer ~= nil')
-		end)
-		if ok and ready then
-			return
-		end
-		assert(os.clock() < deadline, "the player did not join within 60 seconds of pressing Play")
-		task.wait(0.5)
-	end
-end
+-- How often each message has been seen, so that a shared playtest reports only new ones.
+export type Seen = { [string]: number }
 
-function Play.stop(client: Studio.Client, studio: string)
-	Studio.call(client, "start_stop_play", { studio_id = studio, is_start = false })
-end
-
-function Play.logs(client: Studio.Client, studio: string): { Entry }
+function Play.logs(session: Session.Session, seen: Seen?): { Entry }
 	local entries: { Entry } = {}
-	local function collect(side: "Server" | "Client")
-		for _, entry in Studio.run(client, studio, side, Embedded.logs) do
+	local function collect(side: string, studio: string, model: "Server" | "Client")
+		for _, entry in Studio.run(session.mcp, studio, model, Embedded.logs) do
 			entry.side = side
+			if seen then
+				local key = side .. entry.kind .. entry.text
+				local total = entry.count
+				entry.count = total - (seen[key] or 0)
+				seen[key] = total
+				if entry.count <= 0 then
+					continue
+				end
+			end
 			table.insert(entries, entry)
 		end
 	end
-	collect("Server")
-	collect("Client")
+	collect("Server", session.server, "Server")
+	for index, id in session.clients do
+		collect(if #session.clients == 1 then "Client" else `Client {index}`, id, "Client")
+	end
 	return entries
 end
 
@@ -91,6 +85,15 @@ function Play.screenshot(client: Studio.Client, studio: string, model: "Edit" | 
 	error("Studio returned no picture: " .. Studio.text(content), 0)
 end
 
+-- Clicks a button by its name, text or path, once it is on screen, still and not covered.
+function Play.click(mcp: Studio.Client, studio: string, button: string, seconds: number?)
+	local target = Studio.run(mcp, studio, "Client", `local WANTED, SECONDS = {Util.longString(button)}, {seconds or 15}\n{Embedded.gui}`)
+	Studio.call(mcp, "user_mouse_input", { studio_id = studio, datamodel_type = "Client", actions = {
+		{ action = "moveTo", x = target.x, y = target.y },
+		{ action = "mouseButtonClick", mouse_button = "left" },
+	} })
+end
+
 function Play.writeLogs(directory: string, entries: { Entry }): string
 	local lines = {}
 	for _, entry in entries do
@@ -102,7 +105,7 @@ function Play.writeLogs(directory: string, entries: { Entry }): string
 end
 
 -- Prints errors in full and warnings as a count, because warnings are often noise.
-function Play.printLogs(entries: { Entry }, file: string)
+function Play.printLogs(place: string, entries: { Entry }, file: string)
 	local errors = Play.errors(entries)
 	local warnings = 0
 	for _, entry in entries do
@@ -110,10 +113,10 @@ function Play.printLogs(entries: { Entry }, file: string)
 			warnings += entry.count
 		end
 	end
+	print(`{place}: {#errors} different errors, {warnings} warnings. Logs: {file}`)
 	for _, entry in errors do
 		print(`  ERROR ({entry.side}{if entry.count > 1 then `, {entry.count} times` else ""}): {entry.text}`)
 	end
-	print(`  {#errors} different errors, {warnings} warnings. Logs: {file}`)
 end
 
 return Play
