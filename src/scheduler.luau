@@ -42,7 +42,7 @@ end
 function Scheduler.install(config: Config.Config, mirror: string, minutes: number)
 	-- The tool manager's shim, not a versioned binary, so updates to the pin apply.
 	local devflow = Util.ps("$c = Get-Command devflow -ErrorAction SilentlyContinue; if ($c) { $c.Source }")
-	assert(devflow ~= "", "devflow is not on PATH; install it with rokit add --global gavinlorenzo/roblox-devflow, then rerun")
+	assert(devflow ~= "", "devflow is not on PATH; install it with rokit add --global gavinlorenzo/roblox-devflow devflow, then rerun")
 	-- conhost --headless keeps the periodic run from flashing a console window.
 	-- A machine copy of devflow.json lets the task run in mirrors whose commit predates it.
 	local copy = Util.join(Machine.project(config.name), "devflow.json")
